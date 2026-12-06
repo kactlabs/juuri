@@ -103,7 +103,20 @@ The target profile is OWL 2 RL, the OWL subset suited to rule-based reasoning in
 
 **Ingest**
 
-`store.ingest(docs, llm, max_chars=2000, min_confidence=0.0, source=None)` accepts a string, a list of strings, or a dict `{source_name: text}`. Triples that break the schema are dropped. If the text says when a fact was true, the LLM adds `valid_from` / `valid_to`. A triple with an unreadable date is skipped, not guessed. Output that is not valid JSON raises `jr.ExtractionError`. A failed Ollama call raises `jr.LLMError`. Any object with `complete(prompt) -> str` works as an LLM backend.
+`store.ingest(docs, llm, max_chars=2000, min_confidence=0.0, source=None)` accepts a string, a list of strings, or a dict `{source_name: text}`. Triples that break the schema go to the quarantine (see below), not the graph. If the text says when a fact was true, the LLM adds `valid_from` / `valid_to`. A triple with an unreadable date is skipped, not guessed. Output that is not valid JSON raises `jr.ExtractionError`. A failed Ollama call raises `jr.LLMError`. Any object with `complete(prompt) -> str` works as an LLM backend.
+
+**Guided extraction**
+
+```python
+store.ingest(docs, llm)                                   # whole ontology, constrained output
+store.ingest(docs, llm, embedder=embedder, relations_per_chunk=5)   # only the 5 closest relations per chunk
+store.ingest(docs, llm, constrained=False)                # plain JSON mode
+```
+
+The prompt lists the class hierarchy (`Player (a kind of Person)`) and asks for the most specific class that fits each entity.
+
+- **Constrained output (on by default).** If the LLM has `complete_json(prompt, json_schema)`, juuri passes a JSON Schema that limits `predicate` to the offered relation names and the types to the offered class names. `OllamaLLM` sends it as Ollama's `format` (structured outputs, Ollama 0.5 or later). An older Ollama rejects the request with `jr.LLMError`, and then you need `constrained=False`. A backend without `complete_json` uses `complete()`. The JSON Schema cannot say which types go with which relation, so every triple is still checked against the schema.
+- **Slicing (off by default).** With `relations_per_chunk=N`, each chunk is embedded and offered only the N relations closest to it. Each relation is embedded once per `ingest` call as text like `Player played for Team`. The prompt then lists only the classes those relations need: their domain and range, the subclasses of those, and their parent classes. This saves tokens on a large ontology, but a fact whose relation was not offered is not extracted. A relation the model returns that was not offered is still kept if it passes the schema. Slicing needs `embedder`. An `embedder` without `relations_per_chunk` raises `ValueError`, as does a bad N, before anything is extracted or replaced.
 
 **Retrieve**
 
@@ -257,6 +270,44 @@ print(report.to_context(tokens=2000))
 
 Cardinality is checked in a separate pass, not on insert. A `min` cannot be judged while facts are still arriving. A `max` depends on dates: captaining CSK until 2015 and RPS from 2016 is one team at a time, so `max` counts the objects that hold on the same day and `v.at` gives the first such day. A fact with no dated evidence counts as holding every day, and a violation that relies on one has `undated=True`. `min` applies to every typed entity of the relation's domain class or its subclasses. The check is closed-world: a missing fact counts as absent, as in SHACL. In OWL, by contrast, a missing fact is only unknown. `max:0` and `max:1` are exported as `owl:maxCardinality` restrictions on the domain class. OWL 2 RL does not allow `min` or a larger `max`, so those are not exported.
 
+**Quarantine and repairs**
+
+```python
+store.ingest(docs, llm)                              # violations are quarantined, not dropped
+store.ingest(docs, llm, on_violation={"domain": "swap", "range": "swap",
+                                      "disjoint": "keep_type", "undeclared_relation": "reject"})
+store.ingest(docs, llm, on_violation="reject")       # drop every violation, as before
+
+for q in store.quarantined(kind="domain"):           # also: source, predicate, entity
+    print(q.to_context())                            # QUARANTINED #3 (domain): CSK [Team] PLAYED_FOR Kohli [Person] ...
+store.release(3)                                     # into the graph, if it now fits
+store.release(4, object_type="City")                 # with corrections
+store.discard(5)
+store.load_module(awards); store.retry_quarantine()  # release what the new schema accepts
+store.enforce_cardinality(keep="confidence")         # move facts above a max:N into quarantine
+```
+
+A triple that breaks the ontology during `ingest` is kept in a separate quarantine. Nothing else reads it: `find`, `retrieve`, `paths`, `verify`, `query`, `validate` and the exports only see the graph. Each entry has a stable `id`, the triple and types as extracted, a `kind`, a `reason`, and one provenance record per extraction, so the same bad triple from three chunks is one entry. The chunk text is kept for review. `remove_source` and re-ingesting a source remove that source's entries. `save`/`load` keep the quarantine.
+
+| Kind | Meaning | Actions |
+|---|---|---|
+| `undeclared_relation` | the predicate is not in the schema | quarantine, reject |
+| `undeclared_class` | a type is not in the schema | quarantine, reject |
+| `missing_type` | an entity has no type, given or known | quarantine, reject |
+| `domain` | the subject's type does not fit the relation | quarantine, reject, swap |
+| `range` | the object's type does not fit the relation | quarantine, reject, swap |
+| `type_conflict` | the entity is already typed differently | quarantine, reject, keep_type |
+| `disjoint` | ... and the two classes are disjoint | quarantine, reject, keep_type |
+| `cardinality` | moved by `enforce_cardinality()` | |
+
+- `swap` stores the triple with subject and object reversed, which fixes a common extraction mistake, but only if the reversed triple fits.
+- `keep_type` uses the entity's known type instead of the extracted one, but only if the triple then fits.
+- A repair that does not fit quarantines the triple. A repaired fact records how it was repaired in `Provenance.repair` (`"swap"` or `"keep_type"`). Released ones record `"review"` or `"retry"`.
+- `release(id, ...)` takes corrected `subject`, `predicate`, `obj`, `subject_type` or `object_type`. `subject_type=None` uses the entity's known type. If the triple still breaks the schema, it raises `SchemaError` and stays in quarantine.
+- `retry_quarantine()` releases every entry the current schema accepts, for example after `load_module` added the missing relation. It skips `cardinality` entries, which would break the same max again.
+- Cardinality is still not checked on insert (see Cardinality). `enforce_cardinality(keep=..., relations=None, as_of=None, include_undated=False)` keeps the N best facts of each `max:N` violation and moves the rest, with all their provenance, to quarantine. `keep` is `"confidence"` (then the most recently recorded), `"newest"` or `"oldest"`. By default it only acts on proven violations, so undated facts are never moved. A `min` violation is not repaired, because juuri will not make up a missing fact.
+- `add()` is unchanged: it raises `SchemaError` and quarantines nothing. Quarantined names are stored as they were at quarantine time. `release` resolves later merges.
+
 **Versioning and migration**
 
 ```python
@@ -333,7 +384,7 @@ The file holds the schema, facts, provenance and dates, entity types, merged ali
 
 - It is JSON, not pickle, so loading a file cannot run code, and you can read or diff it. Output is deterministic.
 - Saving is atomic: the file is written to a temporary name and moved into place, so a failed save leaves an existing file as it was. A new file is readable by its owner only (mode 0600).
-- The file format is version 2, which adds `schema_version` to each provenance record. Version 1 files still load, with `schema_version=None`. Older juuri releases cannot read version 2 files.
+- The file format is version 3. Version 2 added `schema_version` to each provenance record, and version 3 added `repair` and the quarantine. Version 1 and 2 files still load, with those fields empty. Older juuri releases cannot read newer files.
 - `load` checks the whole file before it builds a store. A damaged or hand-edited file raises `jr.PersistenceError`, as does a file written by a newer juuri. This includes facts that break the schema, an entity with the wrong type and aliases that point at nothing. Nothing is repaired or guessed. A missing file raises `FileNotFoundError`.
 - Without vectors, call `embed()` again after loading.
 - It saves the whole store each time. It does not append, and it is not safe for two processes writing the same file.

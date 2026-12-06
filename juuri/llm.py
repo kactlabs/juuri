@@ -1,4 +1,8 @@
-"""LLM backends. Each backend is any object with `complete(prompt) -> str`."""
+"""LLM backends. Each backend is any object with `complete(prompt) -> str`.
+
+A backend may also have `complete_json(prompt, json_schema) -> str`, which
+returns output constrained to a JSON Schema. Extraction uses it when present.
+"""
 
 import json
 import urllib.error
@@ -20,12 +24,26 @@ class OllamaLLM:
         self.timeout = timeout
 
     def complete(self, prompt: str) -> str:
+        """Return the model's reply to `prompt`, as JSON text."""
+        return self._generate(prompt, "json")
+
+    def complete_json(self, prompt: str, json_schema: dict) -> str:
+        """Return a reply that Ollama constrains to `json_schema` (structured outputs, Ollama 0.5 or later).
+
+        An older Ollama rejects the request, which raises LLMError. Pass
+        constrained=False to ingest() to use complete() instead.
+        """
+        if not isinstance(json_schema, dict):
+            raise ValueError("json_schema must be a dict")
+        return self._generate(prompt, json_schema)
+
+    def _generate(self, prompt: str, fmt) -> str:
         body = json.dumps(
             {
                 "model": self.model,
                 "prompt": prompt,
                 "stream": False,
-                "format": "json",
+                "format": fmt,
                 "options": {"temperature": 0},
             }
         ).encode("utf-8")

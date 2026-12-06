@@ -4,6 +4,7 @@ import hashlib
 from array import array
 from collections import deque
 from dataclasses import dataclass
+from dataclasses import replace as _with
 from datetime import date, datetime, timezone
 from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
@@ -16,6 +17,7 @@ from .export import to_turtle as export_turtle
 from .paths import Chain
 from .persist import dump, read, restore, write
 from .provenance import Provenance
+from .quarantine import INGEST_KINDS, KINDS, REPAIRS, Quarantined, parse_policy
 from .query import QueryResult, parse_query, run_query
 from .query import build_prompt as build_query_prompt
 from .resolve import MergeCandidate, name_score
@@ -104,6 +106,8 @@ class TripleStore:
         self._summary_emb: Dict[str, List[float]] = {}
         # normalised alias -> (alias as given, canonical name)
         self._aliases: Dict[str, Tuple[str, str]] = {}
+        self._quarantine: Dict[int, Quarantined] = {}
+        self._quarantine_next = 1
 
     def __len__(self) -> int:
         return len(self._s)
@@ -121,6 +125,7 @@ class TripleStore:
         timestamp: Optional[str] = None,
         valid_from: DateLike = None,
         valid_to: DateLike = None,
+        repair: Optional[str] = None,
     ) -> int:
         """Add a triple and return its ID. Duplicates return the existing ID.
 
@@ -137,7 +142,11 @@ class TripleStore:
         Different periods for the same triple are kept as separate records.
         Each record stores the schema's version (Provenance.schema_version).
         Adding the same evidence under a new version replaces the old record.
+        repair: how the fact got past a violation (see Provenance.repair).
+        ingest() and the quarantine methods set it. Leave it None otherwise.
         """
+        if repair is not None and repair not in REPAIRS:
+            raise ValueError(f"repair must be None or one of {list(REPAIRS)}")
         if confidence is not None and not 0.0 <= confidence <= 1.0:
             raise ValueError("confidence must be between 0 and 1")
         valid_from = parse_date(valid_from)
@@ -151,18 +160,20 @@ class TripleStore:
         if self.schema is not None:
             st = self._resolve_type(subject, subject_type)
             ot = self._resolve_type(obj, object_type)
+            if subject == obj and st is not None and ot is not None and st != ot:
+                raise SchemaError(f"'{subject}' cannot be both '{st}' and '{ot}'")
             self.schema.check(st, predicate, ot)
             self._types[subject] = st
             self._types[obj] = ot
         tid = self._insert(subject, predicate, obj)
         ts = timestamp or datetime.now(timezone.utc).isoformat()
         version = self.schema.version if self.schema is not None else None
-        record = Provenance(source, chunk_id, confidence, ts, valid_from, valid_to, version)
+        record = Provenance(source, chunk_id, confidence, ts, valid_from, valid_to, version, repair)
         records = self._prov.setdefault(tid, [])
         for i, existing in enumerate(records):
             if existing.key == record.key:
-                if existing.schema_version != version:
-                    records[i] = record  # the same evidence, added again under another schema version
+                if (existing.schema_version, existing.repair) != (version, repair):
+                    records[i] = record  # the same evidence, added again under another schema version or repair
                 break
         else:
             records.append(record)
@@ -819,14 +830,34 @@ class TripleStore:
         min_confidence: float = 0.0,
         source: Optional[str] = None,
         replace: bool = True,
+        embedder=None,
+        relations_per_chunk: Optional[int] = None,
+        constrained: bool = True,
+        on_violation=None,
     ) -> int:
         """Extract triples from text with an LLM and store them. Returns how many distinct triples were stored.
+
+        relations_per_chunk: offer each chunk only the N relations most
+        similar to it (by `embedder`), plus the classes they need, to save
+        prompt tokens. Default None offers the whole schema. Slicing can miss
+        a fact whose relation was not offered.
+        constrained: if the LLM has complete_json(), limit its output to the
+        schema's relation and class names with a JSON Schema. Every triple is
+        still checked against the schema.
 
         docs is a string, a list of strings, or a dict {source_name: text}.
         For a string or list, `source` names the document (None if not given).
         Each fact records its source, chunk ID ("<source>#<n>"), confidence
-        and timestamp. Requires a schema. Triples that fail the schema or
-        fall below min_confidence are skipped.
+        and timestamp. Requires a schema. Triples below min_confidence and
+        malformed ones are skipped.
+
+        on_violation: what to do with a triple that breaks the schema, per
+        kind (see jr.quarantine.KINDS). The default quarantines every kind,
+        so nothing is lost: see quarantined(). "reject" drops it, as juuri
+        did before. "swap" (domain, range) stores it the other way round if
+        that fits, and "keep_type" (type_conflict, disjoint) uses the
+        entity's known type if that fits. A repair that does not fit
+        quarantines the triple. A string sets every kind at once.
 
         With replace=True (default), re-ingesting a named source first removes
         that source's earlier facts, so edited documents do not leave stale
@@ -834,10 +865,16 @@ class TripleStore:
         stay. All documents are extracted before anything is replaced, so a
         failed LLM call changes nothing.
         """
-        from .extract import extract_triples
+        from .extract import RelationSlicer, extract_triples
 
         if self.schema is None:
             raise SchemaError("ingest requires a schema")
+        policy = parse_policy(on_violation)
+        slicer = None
+        if relations_per_chunk is not None:
+            slicer = RelationSlicer(self.schema, embedder, relations_per_chunk)
+        elif embedder is not None:
+            raise ValueError("embedder is only used with relations_per_chunk")
         if isinstance(docs, str):
             docs = [(source, docs)]
         elif isinstance(docs, dict):
@@ -845,7 +882,8 @@ class TripleStore:
         else:
             docs = [(source, d) for d in docs]
         extracted = [
-            (name, [t for t in extract_triples(doc, self.schema, llm, max_chars) if t["confidence"] >= min_confidence])
+            (name, [t for t in extract_triples(doc, self.schema, llm, max_chars, slicer, constrained, check=False)
+                    if t["confidence"] >= min_confidence])
             for name, doc in docs
         ]
         stored = set()
@@ -854,16 +892,11 @@ class TripleStore:
                 self.remove_source(name)
             for t in triples:
                 chunk_id = f"{name}#{t['chunk_index']}" if name else f"#{t['chunk_index']}"
-                try:
-                    tid = self.add(
-                        t["subject"], t["predicate"], t["object"],
-                        t["subject_type"], t["object_type"],
-                        source=name, chunk_id=chunk_id, confidence=t["confidence"],
-                        valid_from=t.get("valid_from"), valid_to=t.get("valid_to"),
-                    )
-                except SchemaError:
-                    continue  # e.g. entity already typed differently
-                stored.add(tid)
+                outcome, tid = self._ingest_one(t, name, chunk_id, policy)
+                if outcome == "rejected":
+                    continue
+                if tid is not None:
+                    stored.add(tid)
                 self._chunks.setdefault(chunk_id, t["chunk"])
                 if name:
                     self._chunk_source[chunk_id] = name
@@ -1059,7 +1092,205 @@ class TripleStore:
             del self._types[name]
         for name in [n for n in self._emb if n not in present]:
             del self._emb[name]
+        for qid, item in list(self._quarantine.items()):
+            kept = tuple(r for r in item.provenance if r.source != source)
+            if not kept:
+                del self._quarantine[qid]
+            elif len(kept) != len(item.provenance):
+                self._quarantine[qid] = _with(item, provenance=kept)
         return before - len(self)
+
+    # -- quarantine --------------------------------------------------------
+
+    def _diagnose(self, subject: str, predicate: str, obj: str,
+                  subject_type: Optional[str], object_type: Optional[str]) -> Optional[Tuple[str, str]]:
+        """None if add() would accept the triple, else (kind, reason). Same checks as add()."""
+        schema = self._schema_for("quarantine")
+        if predicate not in schema.relations:
+            return schema.diagnose(subject_type, predicate, object_type)
+        subject, obj = self.canonical(subject), self.canonical(obj)
+        for entity, given in ((subject, subject_type), (obj, object_type)):
+            known = self._types.get(entity)
+            if given is not None and known is not None and given != known:
+                if given in schema.classes and schema.are_disjoint(known, given):
+                    return "disjoint", f"'{entity}' is typed '{known}', which is disjoint with '{given}'"
+                return "type_conflict", f"'{entity}' is already typed '{known}', got '{given}'"
+        st = subject_type if subject_type is not None else self._types.get(subject)
+        ot = object_type if object_type is not None else self._types.get(obj)
+        if subject == obj and st is not None and ot is not None and st != ot:
+            return "type_conflict", f"'{subject}' cannot be both '{st}' and '{ot}'"
+        return schema.diagnose(st, predicate, ot)
+
+    def _hold(self, triple: Triple, subject_type, object_type, kind: str, reason: str,
+              records: Sequence[Provenance]) -> Quarantined:
+        """Add records to the quarantine entry for this triple, types and kind, creating it if needed."""
+        for qid, item in self._quarantine.items():
+            if (item.triple, item.subject_type, item.object_type, item.kind) == (triple, subject_type, object_type, kind):
+                merged = list(item.provenance)
+                merged.extend(r for r in records if not any(m.key == r.key for m in merged))
+                self._quarantine[qid] = _with(item, reason=reason, provenance=tuple(merged))
+                return self._quarantine[qid]
+        item = Quarantined(self._quarantine_next, triple, subject_type, object_type, kind, reason, tuple(records))
+        self._quarantine[item.id] = item
+        self._quarantine_next += 1
+        return item
+
+    def _ingest_one(self, t: Dict, source: Optional[str], chunk_id: str, policy: Dict[str, str]) -> Tuple[str, Optional[int]]:
+        """Store, repair, quarantine or reject one extracted triple. Returns (what happened, triple ID or None)."""
+        s, p, o = t["subject"], t["predicate"], t["object"]
+        st, ot = t["subject_type"], t["object_type"]
+        extra = dict(source=source, chunk_id=chunk_id, confidence=t["confidence"],
+                     valid_from=t.get("valid_from"), valid_to=t.get("valid_to"))
+        found = self._diagnose(s, p, o, st, ot)
+        if found is None:
+            return "stored", self.add(s, p, o, st, ot, **extra)
+        kind, reason = found
+        action = policy[kind]
+        if action == "swap" and self._diagnose(o, p, s, ot, st) is None:
+            return "stored", self.add(o, p, s, ot, st, repair="swap", **extra)
+        if action == "keep_type":
+            known_st = None if self._types.get(self.canonical(s)) else st
+            known_ot = None if self._types.get(self.canonical(o)) else ot
+            if self._diagnose(s, p, o, known_st, known_ot) is None:
+                return "stored", self.add(s, p, o, known_st, known_ot, repair="keep_type", **extra)
+        if action == "reject":
+            return "rejected", None
+        version = self.schema.version if self.schema is not None else None
+        record = Provenance(source, chunk_id, t["confidence"], datetime.now(timezone.utc).isoformat(),
+                            t.get("valid_from"), t.get("valid_to"), version)
+        self._hold((self.canonical(s), p, self.canonical(o)), st, ot, kind, reason, [record])
+        return "quarantined", None
+
+    def quarantined(
+        self,
+        kind: Optional[str] = None,
+        source: Optional[str] = None,
+        predicate: Optional[str] = None,
+        entity: Optional[str] = None,
+    ) -> List[Quarantined]:
+        """Quarantined triples, oldest first. Each filter is optional.
+
+        kind: one of jr.quarantine.KINDS. source: any of its records has this
+        source. entity: the subject or object (merged names are resolved).
+        """
+        if kind is not None and kind not in KINDS:
+            raise ValueError(f"unknown kind {kind!r}: use one of {list(KINDS)}")
+        name = None if entity is None else self.canonical(entity)
+        return [
+            item for _, item in sorted(self._quarantine.items())
+            if (kind is None or item.kind == kind)
+            and (source is None or source in item.sources)
+            and (predicate is None or item.triple[1] == predicate)
+            and (name is None or name in (item.triple[0], item.triple[2]))
+        ]
+
+    def _take(self, qid: int) -> Quarantined:
+        if qid not in self._quarantine:
+            raise KeyError(f"no quarantined triple with id {qid}")
+        return self._quarantine[qid]
+
+    def release(self, qid: int, subject=KEEP, predicate=KEEP, obj=KEEP, subject_type=KEEP, object_type=KEEP) -> int:
+        """Move a quarantined triple into the graph, optionally corrected. Returns its triple ID.
+
+        Any argument you pass replaces the extracted value. Pass
+        subject_type=None to use the entity's known type. Every record keeps its
+        source, chunk, confidence and dates, with repair="review". If the
+        triple still breaks the schema, SchemaError is raised and it stays in
+        quarantine. Cardinality is not checked here: a released "cardinality"
+        triple can break the same max again.
+        """
+        item = self._take(qid)
+        pick = lambda new, old: old if new is KEEP else new
+        s, p, o = (pick(subject, item.triple[0]), pick(predicate, item.triple[1]), pick(obj, item.triple[2]))
+        st, ot = pick(subject_type, item.subject_type), pick(object_type, item.object_type)
+        return self._release(item, s, p, o, st, ot, "review")
+
+    def _release(self, item: Quarantined, s, p, o, st, ot, repair: str) -> int:
+        found = self._diagnose(s, p, o, st, ot)
+        if found is not None:
+            raise SchemaError(f"quarantined triple #{item.id} still breaks the schema: {found[1]}")
+        tid = -1
+        for r in item.provenance:
+            tid = self.add(s, p, o, st, ot, source=r.source, chunk_id=r.chunk_id, confidence=r.confidence,
+                           timestamp=r.timestamp, valid_from=r.valid_from, valid_to=r.valid_to, repair=repair)
+        del self._quarantine[item.id]
+        return tid
+
+    def discard(self, qid: int) -> None:
+        """Delete a quarantined triple for good."""
+        del self._quarantine[self._take(qid).id]
+
+    def retry_quarantine(self, kinds: Optional[Sequence[str]] = None) -> List[int]:
+        """Release every quarantined triple that now fits the schema, e.g. after load_module().
+
+        kinds: only these kinds (default: every kind except "cardinality",
+        which would break the same max again). Released records get
+        repair="retry". Returns the IDs of the released entries.
+        """
+        wanted = set(INGEST_KINDS if kinds is None else kinds)
+        unknown = wanted - set(KINDS)
+        if unknown:
+            raise ValueError(f"unknown kinds: {sorted(unknown)}")
+        released = []
+        for _, item in sorted(self._quarantine.items()):
+            if item.kind in wanted and self._diagnose(*item.triple, item.subject_type, item.object_type) is None:
+                self._release(item, *item.triple, item.subject_type, item.object_type, "retry")
+                released.append(item.id)
+        return released
+
+    def enforce_cardinality(
+        self,
+        keep: str = "confidence",
+        relations: Optional[Sequence[str]] = None,
+        as_of: DateLike = None,
+        include_undated: bool = False,
+    ) -> List[Quarantined]:
+        """Move facts that break a "max:N" constraint into quarantine. Returns the new entries.
+
+        For each violation found by validate(), the N best facts stay and the
+        rest move to quarantine with kind "cardinality", keeping all their
+        provenance. keep: "confidence" (highest confidence, then most
+        recently recorded), "newest" (most recently recorded) or "oldest".
+        include_undated=False (default) only acts on proven violations, so
+        facts with no dates are never moved. "min" violations are not
+        repaired: a missing fact cannot be made up.
+        """
+        if keep not in ("confidence", "newest", "oldest"):
+            raise ValueError("keep must be 'confidence', 'newest' or 'oldest'")
+
+        def rank(fact: Fact) -> tuple:
+            """Sort key. Best first with reverse=True, or for "oldest" with reverse=False."""
+            stamps = sorted(r.timestamp for r in fact.provenance) or [""]
+            scores = [r.confidence for r in fact.provenance if r.confidence is not None]
+            if keep == "confidence":
+                return (max(scores) if scores else -1.0, stamps[-1], fact.triple)
+            if keep == "newest":
+                return (stamps[-1], fact.triple)
+            return (stamps[0], fact.triple)
+
+        moved: List[Quarantined] = []
+        while True:
+            report = validate_cardinality(self, as_of, include_undated, relations, limit=10 ** 9)
+            drop: Dict[Triple, str] = {}
+            for v in report:
+                if v.kind != "max" or (v.undated and not include_undated):
+                    continue
+                for fact in sorted(v.facts, key=rank, reverse=keep != "oldest")[v.limit:]:
+                    drop.setdefault(fact.triple, v.reason)
+            if not drop:
+                return moved
+            ids = set()
+            for tid in range(len(self)):
+                triple = self.get(tid)
+                if triple in drop:
+                    ids.add(tid)
+                    moved.append(self._hold(triple, self._types.get(triple[0]), self._types.get(triple[2]),
+                                            "cardinality", drop[triple], self._prov.get(tid, [])))
+            self._rebuild({}, drop_ids=ids)
+            present = set(self.entities())
+            self._types = {e: t for e, t in self._types.items() if e in present}
+            for entity in [e for e in self._emb if e not in present]:
+                del self._emb[entity]
 
     def _resolve_type(self, entity: str, given: Optional[str]) -> Optional[str]:
         known = self._types.get(entity)

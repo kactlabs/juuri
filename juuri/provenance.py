@@ -19,6 +19,11 @@ class Provenance:
         None if the store had no schema or the schema had no version. It says
         which ontology the fact was extracted and checked under. migrate()
         rechecks facts but does not change it.
+    repair: None if the evidence fit the ontology as extracted. Otherwise how
+        it got into the graph: "swap" (subject and object were reversed),
+        "keep_type" (the entity's known type replaced the extracted one),
+        "review" (released from quarantine by hand) or "retry" (released by
+        retry_quarantine() after the schema changed).
     """
 
     source: Optional[str]
@@ -28,8 +33,9 @@ class Provenance:
     valid_from: Optional[str] = None
     valid_to: Optional[str] = None
     schema_version: Optional[str] = None
+    repair: Optional[str] = None
 
     @property
     def key(self) -> Tuple:
-        """Identity used to avoid storing the same evidence twice (ignores timestamp and schema_version)."""
+        """Identity used to avoid storing the same evidence twice (ignores timestamp, schema_version and repair)."""
         return (self.source, self.chunk_id, self.confidence, self.valid_from, self.valid_to)

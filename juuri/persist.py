@@ -21,11 +21,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Union
 
 from .provenance import Provenance
+from .quarantine import KINDS, REPAIRS, Quarantined
 from .schema import Schema, SchemaError
 from .temporal import parse_date
 
 FORMAT = "juuri-store"
-VERSION = 2  # 2 added schema_version to provenance records
+VERSION = 3  # 2 added schema_version to provenance records, 3 added repair and the quarantine
 
 _REQUIRED = (
     "schema", "terms", "triples", "provenance", "types", "aliases",
@@ -49,6 +50,10 @@ def _pack(vector) -> str:
     return base64.b64encode(values.tobytes()).decode("ascii")
 
 
+def _pack_record(r: Provenance) -> list:
+    return [r.source, r.chunk_id, r.confidence, r.timestamp, r.valid_from, r.valid_to, r.schema_version, r.repair]
+
+
 def dump(store, include_embeddings: bool = True) -> Dict[str, Any]:
     """The store as plain data. Nothing is written."""
     from . import __version__
@@ -62,7 +67,7 @@ def dump(store, include_embeddings: bool = True) -> Dict[str, Any]:
         "terms": [store._terms.string(i) for i in range(len(store._terms))],
         "triples": [[store._s[i], store._p[i], store._o[i]] for i in range(n)],
         "provenance": [
-            [[r.source, r.chunk_id, r.confidence, r.timestamp, r.valid_from, r.valid_to, r.schema_version] for r in store._prov.get(i, ())]
+            [_pack_record(r) for r in store._prov.get(i, ())]
             for i in range(n)
         ],
         "types": dict(store._types),
@@ -72,6 +77,12 @@ def dump(store, include_embeddings: bool = True) -> Dict[str, Any]:
         "embeddings": {k: _pack(v) for k, v in store._emb.items()} if include_embeddings else {},
         "summaries": dict(store._summaries),
         "summary_embeddings": {k: _pack(v) for k, v in store._summary_emb.items()} if include_embeddings else {},
+        "quarantine": [
+            {"id": q.id, "triple": list(q.triple), "subject_type": q.subject_type, "object_type": q.object_type,
+             "kind": q.kind, "reason": q.reason, "provenance": [_pack_record(r) for r in q.provenance]}
+            for _, q in sorted(store._quarantine.items())
+        ],
+        "quarantine_next": store._quarantine_next,
     }
 
 
@@ -162,12 +173,17 @@ def _record(rec: object, where: str, file_version: int) -> Provenance:
     fields = ["source", "chunk_id", "confidence", "timestamp", "valid_from", "valid_to"]
     if file_version >= 2:
         fields.append("schema_version")
+    if file_version >= 3:
+        fields.append("repair")
     if not isinstance(rec, (list, tuple)) or len(rec) != len(fields):
         raise _fail(f"{where} must be [{', '.join(fields)}]")
     source, chunk, conf, stamp, valid_from, valid_to = rec[:6]
     schema_version = rec[6] if file_version >= 2 else None
     if schema_version is not None and (not isinstance(schema_version, str) or not schema_version.strip()):
         raise _fail(f"{where}: schema_version must be a non-empty string or null")
+    repair = rec[7] if file_version >= 3 else None
+    if repair is not None and repair not in REPAIRS:
+        raise _fail(f"{where}: repair must be null or one of {list(REPAIRS)}, got {repair!r}")
     for label, value in (("source", source), ("chunk_id", chunk)):
         if value is not None and not isinstance(value, str):
             raise _fail(f"{where}: {label} must be a string or null")
@@ -186,7 +202,7 @@ def _record(rec: object, where: str, file_version: int) -> Provenance:
             raise _fail(f"{where}: {label} must be a YYYY-MM-DD date or null, got {value!r}")
     if valid_from and valid_to and valid_from > valid_to:
         raise _fail(f"{where}: valid_from {valid_from} is after valid_to {valid_to}")
-    return Provenance(source, chunk, conf, stamp, valid_from, valid_to, schema_version)
+    return Provenance(source, chunk, conf, stamp, valid_from, valid_to, schema_version, repair)
 
 
 def restore(cls, data: Any):
@@ -198,7 +214,8 @@ def restore(cls, data: Any):
         raise _fail(f"invalid format version {version!r}")
     if version > VERSION:
         raise _fail(f"file format version {version} is newer than this juuri supports ({VERSION}): upgrade juuri to read it")
-    missing = [k for k in _REQUIRED if k not in data]
+    required = list(_REQUIRED) + (["quarantine", "quarantine_next"] if version >= 3 else [])
+    missing = [k for k in required if k not in data]
     if missing:
         raise _fail(f"file is missing sections: {missing}")
 
@@ -289,4 +306,41 @@ def restore(cls, data: Any):
     store._emb = embeddings
     store._summaries = dict(summaries)
     store._summary_emb = summary_embeddings
+    if version >= 3:
+        store._quarantine, store._quarantine_next = _quarantine(data["quarantine"], data["quarantine_next"], schema, version)
     return store
+
+
+def _quarantine(entries: object, next_id: object, schema, version: int):
+    if schema is None and entries:
+        raise _fail("file has quarantined triples but no schema")
+    if not isinstance(entries, list):
+        raise _fail("'quarantine' must be a list")
+    if not _is_int(next_id) or next_id < 1:
+        raise _fail("'quarantine_next' must be a whole number >= 1")
+    items: Dict[int, Quarantined] = {}
+    for i, entry in enumerate(entries):
+        where = f"quarantine[{i}]"
+        keys = {"id", "triple", "subject_type", "object_type", "kind", "reason", "provenance"}
+        if not isinstance(entry, dict) or set(entry) != keys:
+            raise _fail(f"{where} must have exactly the keys {sorted(keys)}")
+        qid, triple = entry["id"], entry["triple"]
+        if not _is_int(qid) or not 1 <= qid < next_id or qid in items:
+            raise _fail(f"{where}: id must be a unique number from 1 to {next_id - 1}")
+        if not isinstance(triple, list) or len(triple) != 3 or not all(isinstance(x, str) and x for x in triple):
+            raise _fail(f"{where}: triple must be three non-empty strings")
+        for label in ("subject_type", "object_type"):
+            if entry[label] is not None and not isinstance(entry[label], str):
+                raise _fail(f"{where}: {label} must be a string or null")
+        if entry["kind"] not in KINDS:
+            raise _fail(f"{where}: unknown kind {entry['kind']!r}")
+        if not isinstance(entry["reason"], str):
+            raise _fail(f"{where}: reason must be a string")
+        recs = entry["provenance"]
+        if not isinstance(recs, list) or not recs:
+            raise _fail(f"{where}: provenance must be a non-empty list")
+        items[qid] = Quarantined(
+            qid, tuple(triple), entry["subject_type"], entry["object_type"], entry["kind"], entry["reason"],
+            tuple(_record(r, f"{where}.provenance[{j}]", version) for j, r in enumerate(recs)),
+        )
+    return items, next_id

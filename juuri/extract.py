@@ -2,8 +2,9 @@
 
 import json
 from importlib import resources
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional, Sequence
 
+from .retrieve import cosine
 from .schema import Schema
 from .temporal import parse_date
 
@@ -42,17 +43,119 @@ def chunk_text(text: str, max_chars: int = 2000) -> Iterator[str]:
         yield current
 
 
-def build_prompt(text: str, schema: Schema) -> str:
-    relations = "\n".join(
-        f"- {name}: {dom} -> {rng}" for name, (dom, rng) in sorted(schema.relations.items())
-    )
-    return load_prompt("extract").format(
-        classes=", ".join(sorted(schema.classes)), relations=relations, text=text
-    )
+def slice_classes(schema: Schema, relations: Sequence[str]) -> List[str]:
+    """The classes a prompt needs for `relations`.
+
+    That is each relation's domain and range, every subclass of those (an
+    entity can have a more specific class), and every parent class, so the
+    hierarchy shown in the prompt is complete.
+    """
+    wanted = set()
+    for name in relations:
+        for end in schema.relations[name]:
+            wanted |= {c for c in schema.classes if schema.is_a(c, end)}
+    for cls in list(wanted):
+        while cls in schema.subclasses:
+            cls = schema.subclasses[cls]
+            wanted.add(cls)
+    return sorted(wanted)
 
 
-def parse_triples(raw: str, schema: Schema) -> List[Dict[str, Any]]:
-    """Parse LLM output. Triples that violate the schema are dropped.
+def build_prompt(text: str, schema: Schema, relations: Optional[Sequence[str]] = None) -> str:
+    """The extraction prompt for one chunk. relations: only offer these (default: all)."""
+    names = sorted(schema.relations) if relations is None else sorted(relations)
+    unknown = [n for n in names if n not in schema.relations]
+    if unknown:
+        raise ValueError(f"undeclared relations: {unknown}")
+    classes = sorted(schema.classes) if relations is None else slice_classes(schema, names)
+    class_lines = "\n".join(
+        f"- {c} (a kind of {schema.subclasses[c]})" if c in schema.subclasses else f"- {c}" for c in classes
+    )
+    relation_lines = "\n".join(f"- {n}: {schema.relations[n][0]} -> {schema.relations[n][1]}" for n in names)
+    return load_prompt("extract").format(classes=class_lines, relations=relation_lines, text=text)
+
+
+def output_schema(schema: Schema, relations: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """A JSON Schema for the extraction reply, with predicates and types limited to the vocabulary.
+
+    It cannot say which types go with which relation, so parse_triples()
+    still checks every triple against the schema.
+    """
+    names = sorted(schema.relations) if relations is None else sorted(relations)
+    classes = sorted(schema.classes) if relations is None else slice_classes(schema, names)
+    text = {"type": "string"}
+    return {
+        "type": "object",
+        "properties": {
+            "triples": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "subject": text,
+                        "subject_type": {"type": "string", "enum": classes},
+                        "predicate": {"type": "string", "enum": names},
+                        "object": text,
+                        "object_type": {"type": "string", "enum": classes},
+                        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                        "valid_from": text,
+                        "valid_to": text,
+                    },
+                    "required": ["subject", "subject_type", "predicate", "object", "object_type", "confidence"],
+                },
+            }
+        },
+        "required": ["triples"],
+    }
+
+
+def relation_text(name: str, domain: str, rng: str) -> str:
+    """The text embedded for a relation when slicing, e.g. "Person played for Team"."""
+    return f"{domain} {name.replace('_', ' ').lower()} {rng}"
+
+
+class RelationSlicer:
+    """Picks the relations most similar to each chunk, by embedding.
+
+    Relation texts are embedded once, on first use. Ties keep name order.
+    """
+
+    def __init__(self, schema: Schema, embedder, per_chunk: int) -> None:
+        if isinstance(per_chunk, bool) or not isinstance(per_chunk, int) or per_chunk < 1:
+            raise ValueError("relations_per_chunk must be a whole number >= 1")
+        if embedder is None:
+            raise ValueError("relations_per_chunk needs an embedder")
+        self.schema = schema
+        self.embedder = embedder
+        self.per_chunk = per_chunk
+        self.names = sorted(schema.relations)
+        self._vectors: Optional[List[List[float]]] = None
+
+    def _embed(self, texts: List[str]) -> List[List[float]]:
+        vectors = self.embedder.embed(texts)
+        if not isinstance(vectors, list) or len(vectors) != len(texts):
+            raise ExtractionError(f"embedder returned {len(vectors) if isinstance(vectors, list) else 'no'} vectors for {len(texts)} texts")
+        return vectors
+
+    def pick(self, chunks: List[str]) -> List[List[str]]:
+        """The relation names to offer for each chunk."""
+        if not chunks:
+            return []
+        if self.per_chunk >= len(self.names):
+            return [list(self.names) for _ in chunks]
+        if self._vectors is None:
+            self._vectors = self._embed([relation_text(n, *self.schema.relations[n]) for n in self.names])
+        picked = []
+        for vector in self._embed(chunks):
+            ranked = sorted(range(len(self.names)), key=lambda i: (-cosine(vector, self._vectors[i]), self.names[i]))
+            picked.append(sorted(self.names[i] for i in ranked[: self.per_chunk]))
+        return picked
+
+
+def parse_triples(raw: str, schema: Schema, check: bool = True) -> List[Dict[str, Any]]:
+    """Parse LLM output. Triples that violate the schema are dropped, unless check=False.
+
+    Malformed items (missing fields, bad confidence or dates) are always dropped.
 
     Raises ExtractionError if the output is not valid JSON of the expected shape.
     """
@@ -88,20 +191,39 @@ def parse_triples(raw: str, schema: Schema) -> List[Dict[str, Any]]:
             continue  # unreadable date: skip the triple instead of guessing
         if triple["valid_from"] and triple["valid_to"] and triple["valid_from"] > triple["valid_to"]:
             continue
-        try:
-            schema.check(triple["subject_type"], triple["predicate"], triple["object_type"])
-        except ValueError:
+        if check and schema.diagnose(triple["subject_type"], triple["predicate"], triple["object_type"]) is not None:
             continue
         triples.append(triple)
     return triples
 
 
-def extract_triples(text: str, schema: Schema, llm, max_chars: int = 2000) -> List[Dict[str, Any]]:
-    """Run LLM extraction over every chunk of text and return valid triples."""
+def extract_triples(
+    text: str,
+    schema: Schema,
+    llm,
+    max_chars: int = 2000,
+    slicer: Optional[RelationSlicer] = None,
+    constrained: bool = True,
+    check: bool = True,
+) -> List[Dict[str, Any]]:
+    """Run LLM extraction over every chunk of text and return valid triples.
+
+    check=False also returns triples that break the schema, for quarantine.
+
+    slicer: offer each chunk only the relations it picks (default: all).
+    constrained: use llm.complete_json() with output_schema() when the
+        backend has it, otherwise llm.complete().
+    Each triple gets "relations_offered": the relation names in its prompt.
+    """
+    chunks = list(chunk_text(text, max_chars))
+    slices = slicer.pick(chunks) if slicer is not None else [None] * len(chunks)
+    use_json = constrained and callable(getattr(llm, "complete_json", None)) and bool(schema.relations)
     out: List[Dict[str, Any]] = []
-    for index, chunk in enumerate(chunk_text(text, max_chars)):
-        raw = llm.complete(build_prompt(chunk, schema))
-        for triple in parse_triples(raw, schema):
+    for index, (chunk, offered) in enumerate(zip(chunks, slices)):
+        prompt = build_prompt(chunk, schema, offered)
+        raw = llm.complete_json(prompt, output_schema(schema, offered)) if use_json else llm.complete(prompt)
+        for triple in parse_triples(raw, schema, check):
+            triple["relations_offered"] = tuple(offered) if offered is not None else tuple(sorted(schema.relations))
             triple["chunk"] = chunk
             triple["chunk_index"] = index
             out.append(triple)

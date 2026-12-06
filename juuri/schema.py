@@ -369,23 +369,32 @@ class Schema:
                 return False
             cls = self.subclasses[cls]
 
-    def check(self, subject_type: Optional[str], predicate: str, object_type: Optional[str]) -> None:
-        """Raise SchemaError unless the triple's relation and types are allowed."""
+    def diagnose(self, subject_type: Optional[str], predicate: str, object_type: Optional[str]) -> Optional[Tuple[str, str]]:
+        """None if the triple's relation and types are allowed, else (kind, reason).
+
+        kind is "undeclared_relation", "missing_type", "undeclared_class",
+        "domain" (wrong subject type) or "range" (wrong object type).
+        """
         if predicate not in self.relations:
-            raise SchemaError(f"undeclared relation '{predicate}'")
+            return "undeclared_relation", f"undeclared relation '{predicate}'"
         domain, rng = self.relations[predicate]
-        for label, actual, expected in (
-            ("subject", subject_type, domain),
-            ("object", object_type, rng),
+        for label, kind, actual, expected in (
+            ("subject", "domain", subject_type, domain),
+            ("object", "range", object_type, rng),
         ):
             if actual is None:
-                raise SchemaError(f"{label} type is required for relation '{predicate}'")
+                return "missing_type", f"{label} type is required for relation '{predicate}'"
             if actual not in self.classes:
-                raise SchemaError(f"undeclared class '{actual}'")
+                return "undeclared_class", f"undeclared class '{actual}'"
             if not self.is_a(actual, expected):
-                raise SchemaError(
-                    f"{label} of '{predicate}' must be '{expected}', got '{actual}'"
-                )
+                return kind, f"{label} of '{predicate}' must be '{expected}', got '{actual}'"
+        return None
+
+    def check(self, subject_type: Optional[str], predicate: str, object_type: Optional[str]) -> None:
+        """Raise SchemaError unless the triple's relation and types are allowed."""
+        found = self.diagnose(subject_type, predicate, object_type)
+        if found is not None:
+            raise SchemaError(found[1])
 
 
 class Module:
