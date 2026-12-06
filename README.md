@@ -28,6 +28,7 @@ v0.4: the knowledge-graph RAG loop works end to end, with temporal facts, root-c
 | Evaluate | Hit rate, coverage, precision and MRR against gold answers, plus settings tuning |
 | Conflicts | Facts that contradict each other under schema constraints, with dates considered |
 | Validate | Min/max cardinality per entity, with dates considered |
+| Import | Ontology (schema) from Turtle / OWL |
 | Export | Turtle / OWL, and a one-way `networkx` graph |
 | Persist | `save()` / `load()` the whole store to one JSON file, checked on load |
 
@@ -272,6 +273,33 @@ The file holds the schema, facts, provenance and dates, entity types, merged ali
 - It saves the whole store each time. It does not append, and it is not safe for two processes writing the same file.
 - A saved file is plain text of your data. Anyone who can read it can read your facts and source text.
 
+**Import an ontology**
+
+```python
+result = jr.import_turtle("onto.ttl")            # or data="...turtle text...", needs: pip install juuri[rdf]
+store = jr.TripleStore(schema=result.schema)
+
+result = jr.import_turtle("onto.ttl", strict=False)
+result.skipped                                   # one line per construct that was not imported
+result.data_triples                              # individuals and facts in the file, not read
+```
+
+Only the ontology is read. Individuals, facts and provenance in the file are counted in `data_triples` and not loaded. A file written by `to_turtle()` reads back to a schema with the same classes, relations, rules, constraints and disjoint classes.
+
+| Turtle / OWL | juuri |
+|---|---|
+| `owl:Class`, `rdfs:Class` | class |
+| `rdfs:subClassOf` a named class | subclass (one parent) |
+| `owl:ObjectProperty` with one `rdfs:domain` and one `rdfs:range` | relation |
+| `owl:TransitiveProperty`, `owl:SymmetricProperty`, `owl:inverseOf`, `rdfs:subPropertyOf` | rules (one per relation) |
+| `owl:FunctionalProperty`, `owl:InverseFunctionalProperty`, `owl:propertyDisjointWith` | constraints |
+| `owl:Restriction` with `owl:maxCardinality`, `owl:minCardinality` or `owl:cardinality`, on the relation's domain class | `max:N` / `min:N` |
+| `owl:disjointWith`, `owl:AllDisjointClasses` | disjoint |
+
+Names come from the `rdfs:label` if there is exactly one. Otherwise juuri uses the last part of the IRI. Comments, `rdfs:seeAlso`, `rdfs:isDefinedBy` and `owl:versionInfo` are ignored.
+
+By default, anything else makes the import fail with `jr.OntologyError`, and the error lists every unsupported construct. Examples are `owl:imports`, `owl:equivalentClass`, `owl:someValuesFrom`, property chains, datatype properties, a relation without exactly one domain and range, and a class with a second parent. `strict=False` skips each of these and records it in `skipped`. A skipped construct is left out, never approximated. For example, a second parent class is dropped, while the first parent by name is kept. An `owl:inverseOf` that does not fit because the relation already has a rule is stored on the other relation when that one is free. A result that is not a valid schema, such as a subclass cycle or two classes with the same name, raises `OntologyError` even with `strict=False`. `OntologyError` is a subclass of `SchemaError`.
+
 **Export**
 
 ```python
@@ -279,7 +307,7 @@ store.to_turtle("graph.ttl", base="https://data.acme.com/kg/")   # OWL 2 vocabul
 g = store.to_networkx()          # networkx.MultiDiGraph, needs: pip install juuri[networkx]
 ```
 
-The Turtle file contains the schema as an ontology (classes, subclasses, relations with domain and range, transitive, symmetric, inverse and implies rules, functional constraints, `max:0`/`max:1` restrictions, disjoint classes), the entities, merged aliases as `owl:sameAs`, and the facts. With `include_provenance=True` (the default) each evidence record becomes an `rdf:Statement` with its source, chunk, confidence, dates and recording time, which you can query in SPARQL. The output is deterministic. There is no Turtle import. In the networkx graph each fact is an edge keyed by its predicate, with `sources`, `chunks`, `confidence`, `periods` and `provenance` attributes. Both exports are copies, and both accept `as_of`.
+The Turtle file contains the schema as an ontology (classes, subclasses, relations with domain and range, transitive, symmetric, inverse and implies rules, functional constraints, `max:0`/`max:1` restrictions, disjoint classes), the entities, merged aliases as `owl:sameAs`, and the facts. With `include_provenance=True` (the default) each evidence record becomes an `rdf:Statement` with its source, chunk, confidence, dates and recording time, which you can query in SPARQL. `min:N` and `max:N` above 1 are outside OWL 2 RL, so they are written as a `juuri:cardinality` annotation, which OWL tools ignore and `import_turtle` reads back. The output is deterministic. In the networkx graph each fact is an edge keyed by its predicate, with `sources`, `chunks`, `confidence`, `periods` and `provenance` attributes. Both exports are copies, and both accept `as_of`.
 
 ## Limitations
 

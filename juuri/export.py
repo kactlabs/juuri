@@ -101,6 +101,11 @@ def to_turtle(
     ]
 
     declared = set()
+    if schema is not None and any(
+        c.startswith("min:") or (c.startswith("max:") and int(c[4:]) > 1)
+        for items in schema.constraints.values() for c in items
+    ):
+        blocks.append(_block("juuri:cardinality", [("a", "owl:AnnotationProperty")]))
     if schema is not None:
         for cls in sorted(schema.classes):
             pairs = [("a", "owl:Class"), ("rdfs:label", _literal(cls))]
@@ -139,6 +144,11 @@ def to_turtle(
                     types.append("owl:InverseFunctionalProperty")
                 elif constraint.startswith("exclusive:"):
                     extra.append(("owl:propertyDisjointWith", iri("rel", constraint.split(":", 1)[1])))
+            # min and max above 1 are outside OWL 2 RL, so they go in an annotation import_turtle() reads back.
+            for constraint in schema.constraints.get(rel, ()):
+                kind, _, arg = constraint.partition(":")
+                if kind == "min" or (kind == "max" and int(arg) > 1):
+                    extra.append(("juuri:cardinality", _literal(constraint)))
             pairs = [("a", ", ".join(types)), ("rdfs:label", _literal(rel)),
                      ("rdfs:domain", iri("class", domain)), ("rdfs:range", iri("class", rng))] + extra
             blocks.append(_block(iri("rel", rel), pairs))

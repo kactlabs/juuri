@@ -19,6 +19,8 @@ Source = "https://github.com/kactlabs/juuri"
 
 [project.optional-dependencies]
 networkx = ["networkx"]
+rdf = ["rdflib"]
+rdf = ["rdflib"]
 
 [tool.setuptools]
 packages = ["juuri"]
