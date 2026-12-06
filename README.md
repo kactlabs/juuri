@@ -256,6 +256,30 @@ print(report.to_context(tokens=2000))
 
 Cardinality is checked in a separate pass, not on insert. A `min` cannot be judged while facts are still arriving. A `max` depends on dates: captaining CSK until 2015 and RPS from 2016 is one team at a time, so `max` counts the objects that hold on the same day and `v.at` gives the first such day. A fact with no dated evidence counts as holding every day, and a violation that relies on one has `undated=True`. `min` applies to every typed entity of the relation's domain class or its subclasses. The check is closed-world: a missing fact counts as absent, as in SHACL. In OWL, by contrast, a missing fact is only unknown. `max:0` and `max:1` are exported as `owl:maxCardinality` restrictions on the domain class. OWL 2 RL does not allow `min` or a larger `max`, so those are not exported.
 
+**Versioning and migration**
+
+```python
+schema = jr.Schema(classes=[...], relations={...}, version="v1")   # any label, juuri does not order them
+store = jr.TripleStore(schema=schema)
+store.add(...)                                   # each provenance record stores schema_version="v1"
+
+store.rename_class("Team", "Club", version="v2")                 # schema and entity types
+store.merge_classes(["Team", "Org"], "Group", version="v2")
+store.split_class("Person", {"Dhoni": "Player", "Ella": "Coach"}, version="v2")
+store.migrate(new_schema, classes={"Team": "Club"}, entities={"CSK": "Franchise"})   # any other change
+store.stale_sources()                            # sources with facts added under another version
+```
+
+Each fact's evidence records the `version` of the schema it was added under. `stale_sources()` lists the sources to re-ingest after the ontology changes. Re-ingesting replaces the old evidence, and so does adding the same evidence again.
+
+`migrate()` checks every stored fact against the new schema before changing anything. If any fact breaks it, `SchemaError` lists the facts and the store stays as it was. Migration retypes entities but does not rewrite facts, and it leaves `schema_version` on old evidence unchanged, because those facts were extracted under the old ontology.
+
+- `rename_class(old, new)`: `new` must not exist yet. Use `merge_classes` to combine two existing classes.
+- `merge_classes(classes, into)`: relations, subclasses and disjoint pairs are rewritten to use `into`. It refuses to merge disjoint classes, or classes with different parent classes.
+- `split_class(old, assign)`: the new classes become subclasses of `old`, so every relation that accepted `old` still accepts them. Entities not in `assign` keep `old`.
+- `Schema.rename_class`, `Schema.merge_classes` and `Schema.split_class` return a new schema without touching a store.
+- A relation that is renamed or removed is not migrated. `migrate()` reports the facts that use it.
+
 **Save and load**
 
 ```python
@@ -268,6 +292,7 @@ The file holds the schema, facts, provenance and dates, entity types, merged ali
 
 - It is JSON, not pickle, so loading a file cannot run code, and you can read or diff it. Output is deterministic.
 - Saving is atomic: the file is written to a temporary name and moved into place, so a failed save leaves an existing file as it was. A new file is readable by its owner only (mode 0600).
+- The file format is version 2, which adds `schema_version` to each provenance record. Version 1 files still load, with `schema_version=None`. Older juuri releases cannot read version 2 files.
 - `load` checks the whole file before it builds a store. A damaged or hand-edited file raises `jr.PersistenceError`, as does a file written by a newer juuri. This includes facts that break the schema, an entity with the wrong type and aliases that point at nothing. Nothing is repaired or guessed. A missing file raises `FileNotFoundError`.
 - Without vectors, call `embed()` again after loading.
 - It saves the whole store each time. It does not append, and it is not safe for two processes writing the same file.
@@ -296,7 +321,7 @@ Only the ontology is read. Individuals, facts and provenance in the file are cou
 | `owl:Restriction` with `owl:maxCardinality`, `owl:minCardinality` or `owl:cardinality`, on the relation's domain class | `max:N` / `min:N` |
 | `owl:disjointWith`, `owl:AllDisjointClasses` | disjoint |
 
-Names come from the `rdfs:label` if there is exactly one. Otherwise juuri uses the last part of the IRI. Comments, `rdfs:seeAlso`, `rdfs:isDefinedBy` and `owl:versionInfo` are ignored.
+A single `owl:versionInfo` on the ontology becomes the schema's `version`. Names come from the `rdfs:label` if there is exactly one. Otherwise juuri uses the last part of the IRI. Comments, `rdfs:seeAlso`, `rdfs:isDefinedBy` and `owl:versionInfo` are ignored.
 
 By default, anything else makes the import fail with `jr.OntologyError`, and the error lists every unsupported construct. Examples are `owl:imports`, `owl:equivalentClass`, `owl:someValuesFrom`, property chains, datatype properties, a relation without exactly one domain and range, and a class with a second parent. `strict=False` skips each of these and records it in `skipped`. A skipped construct is left out, never approximated. For example, a second parent class is dropped, while the first parent by name is kept. An `owl:inverseOf` that does not fit because the relation already has a rule is stored on the other relation when that one is free. A result that is not a valid schema, such as a subclass cycle or two classes with the same name, raises `OntologyError` even with `strict=False`. `OntologyError` is a subclass of `SchemaError`.
 
@@ -307,7 +332,7 @@ store.to_turtle("graph.ttl", base="https://data.acme.com/kg/")   # OWL 2 vocabul
 g = store.to_networkx()          # networkx.MultiDiGraph, needs: pip install juuri[networkx]
 ```
 
-The Turtle file contains the schema as an ontology (classes, subclasses, relations with domain and range, transitive, symmetric, inverse and implies rules, functional constraints, `max:0`/`max:1` restrictions, disjoint classes), the entities, merged aliases as `owl:sameAs`, and the facts. With `include_provenance=True` (the default) each evidence record becomes an `rdf:Statement` with its source, chunk, confidence, dates and recording time, which you can query in SPARQL. `min:N` and `max:N` above 1 are outside OWL 2 RL, so they are written as a `juuri:cardinality` annotation, which OWL tools ignore and `import_turtle` reads back. The output is deterministic. In the networkx graph each fact is an edge keyed by its predicate, with `sources`, `chunks`, `confidence`, `periods` and `provenance` attributes. Both exports are copies, and both accept `as_of`.
+The Turtle file contains the schema as an ontology (classes, subclasses, relations with domain and range, transitive, symmetric, inverse and implies rules, functional constraints, `max:0`/`max:1` restrictions, disjoint classes, the schema version as `owl:versionInfo`), the entities, merged aliases as `owl:sameAs`, and the facts. With `include_provenance=True` (the default) each evidence record becomes an `rdf:Statement` with its source, chunk, confidence, dates and recording time, which you can query in SPARQL. `min:N` and `max:N` above 1 are outside OWL 2 RL, so they are written as a `juuri:cardinality` annotation, which OWL tools ignore and `import_turtle` reads back. The output is deterministic. In the networkx graph each fact is an edge keyed by its predicate, with `sources`, `chunks`, `confidence`, `periods` and `provenance` attributes. Both exports are copies, and both accept `as_of`.
 
 ## Limitations
 

@@ -23,7 +23,7 @@ from urllib.parse import unquote
 
 from .schema import Schema, SchemaError
 
-_PROVENANCE_PROPERTIES = ("source", "chunk", "confidence", "validFrom", "validTo", "recordedAt")
+_PROVENANCE_PROPERTIES = ("source", "chunk", "confidence", "validFrom", "validTo", "recordedAt", "schemaVersion")
 
 
 class OntologyError(SchemaError):
@@ -86,6 +86,7 @@ class _Reader:
         self.class_names: Dict[object, str] = {}
         self.prop_names: Dict[object, str] = {}
         self.cardinality_props: Set[object] = set()
+        self.version: Optional[str] = None
 
     # -- helpers -----------------------------------------------------------
 
@@ -151,7 +152,13 @@ class _Reader:
     def headers(self) -> List[str]:
         RDF, OWL = self.RDF, self.OWL
         vocab = []
-        for head in set(self.g.subjects(RDF.type, OWL.Ontology)):
+        heads = set(self.g.subjects(RDF.type, OWL.Ontology))
+        versions = [(h, v) for h in heads for v in self.g.objects(h, OWL.versionInfo)]
+        if len(versions) == 1 and isinstance(versions[0][1], self.Literal) and str(versions[0][1]).strip():
+            self.version = str(versions[0][1])
+        elif versions:
+            self.skip(f"owl:versionInfo: expected one version on the ontology, found {len(versions)}")
+        for head in heads:
             self.use((head, RDF.type, OWL.Ontology))
             self.annotate(head)
             for label in self.g.objects(head, self.RDFS.label):
@@ -395,7 +402,7 @@ class _Reader:
         try:
             schema = Schema(
                 sorted(names), relations, rules, subclasses,
-                {name: items for name, items in constraints.items()}, disjoint,
+                {name: items for name, items in constraints.items()}, disjoint, self.version,
             )
         except SchemaError as exc:
             raise OntologyError(f"the imported ontology is not a valid juuri schema: {exc}") from exc

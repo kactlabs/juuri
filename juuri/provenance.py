@@ -15,6 +15,10 @@ class Provenance:
     valid_from / valid_to: the period this evidence says the fact held, as
         "YYYY-MM-DD" with both ends inclusive. None means open on that side.
         Both None means the evidence gives no dates.
+    schema_version: the schema's `version` when this evidence was added, or
+        None if the store had no schema or the schema had no version. It says
+        which ontology the fact was extracted and checked under. migrate()
+        rechecks facts but does not change it.
     """
 
     source: Optional[str]
@@ -23,8 +27,9 @@ class Provenance:
     timestamp: str
     valid_from: Optional[str] = None
     valid_to: Optional[str] = None
+    schema_version: Optional[str] = None
 
     @property
     def key(self) -> Tuple:
-        """Identity used to avoid storing the same evidence twice (ignores timestamp)."""
+        """Identity used to avoid storing the same evidence twice (ignores timestamp and schema_version)."""
         return (self.source, self.chunk_id, self.confidence, self.valid_from, self.valid_to)

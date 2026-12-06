@@ -4,7 +4,7 @@ import hashlib
 from array import array
 from collections import deque
 from datetime import date, datetime, timezone
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from .community import Community, Summary, louvain, parse_summary, split_components
 from .community import build_prompt as community_prompt
@@ -20,7 +20,7 @@ from .query import build_prompt as build_query_prompt
 from .resolve import MergeCandidate, name_score
 from .retrieve import Fact, Hit, Hits, cosine, estimate_tokens, top_seeds
 from .retrieve import _refs, _validity_note
-from .schema import Schema, SchemaError
+from .schema import KEEP, Schema, SchemaError
 from .temporal import DateLike, covers, parse_as_of, parse_date
 from .validate import ValidationReport
 from .validate import validate as validate_cardinality
@@ -121,6 +121,8 @@ class TripleStore:
         A partial valid_from means the start of the period and a partial
         valid_to means its end. Both ends are inclusive and None is open.
         Different periods for the same triple are kept as separate records.
+        Each record stores the schema's version (Provenance.schema_version).
+        Adding the same evidence under a new version replaces the old record.
         """
         if confidence is not None and not 0.0 <= confidence <= 1.0:
             raise ValueError("confidence must be between 0 and 1")
@@ -140,9 +142,15 @@ class TripleStore:
             self._types[obj] = ot
         tid = self._insert(subject, predicate, obj)
         ts = timestamp or datetime.now(timezone.utc).isoformat()
-        record = Provenance(source, chunk_id, confidence, ts, valid_from, valid_to)
+        version = self.schema.version if self.schema is not None else None
+        record = Provenance(source, chunk_id, confidence, ts, valid_from, valid_to, version)
         records = self._prov.setdefault(tid, [])
-        if not any(r.key == record.key for r in records):
+        for i, existing in enumerate(records):
+            if existing.key == record.key:
+                if existing.schema_version != version:
+                    records[i] = record  # the same evidence, added again under another schema version
+                break
+        else:
             records.append(record)
         return tid
 
@@ -847,6 +855,108 @@ class TripleStore:
     def sources(self) -> List[str]:
         """Names of all sources that have facts in the store."""
         return sorted({r.source for records in self._prov.values() for r in records if r.source})
+
+    def stale_sources(self) -> List[str]:
+        """Sources with evidence added under a schema version other than the current one.
+
+        Re-ingest these to extract them with the current ontology. Facts with
+        no source are not listed. A store without a schema, or whose schema
+        has no version, compares against None.
+        """
+        current = self.schema.version if self.schema is not None else None
+        return sorted({
+            r.source for records in self._prov.values() for r in records
+            if r.source and r.schema_version != current
+        })
+
+    def migrate(
+        self,
+        schema: Schema,
+        classes: Optional[Mapping[str, str]] = None,
+        entities: Optional[Mapping[str, str]] = None,
+    ) -> int:
+        """Switch to a new schema, retyping entities. Returns how many entities changed type.
+
+        classes: {old class: new class} retypes every entity of an old class.
+        entities: {entity: new class} retypes single entities, and wins over `classes`.
+        Every fact is checked against the new schema first. If any fails,
+        SchemaError lists them and nothing changes. Provenance keeps the
+        schema_version each fact was added under, so stale_sources() shows
+        what was extracted with an older ontology.
+        """
+        if not isinstance(schema, Schema):
+            raise ValueError("schema must be a Schema")
+        classes = dict(classes or {})
+        if self.schema is not None:
+            unknown = sorted(c for c in classes if c not in self.schema.classes)
+            if unknown:
+                raise ValueError(f"classes names classes not in the current schema: {unknown}")
+        present = set(self.entities())
+        targets: Dict[str, str] = {}
+        for name, cls in (entities or {}).items():
+            entity = self.canonical(name)
+            if entity not in present:
+                raise ValueError(f"entities names '{name}', which is in no fact")
+            targets[entity] = cls
+        types: Dict[str, str] = {}
+        for entity in sorted(present):
+            old = self._types.get(entity)
+            new = targets.get(entity, classes.get(old, old) if old is not None else None)
+            if new is not None:
+                types[entity] = new
+        bad = sorted({t for t in types.values() if t not in schema.classes})
+        if bad:
+            raise SchemaError(f"classes not in the new schema: {bad}")
+        failures = []
+        for tid in range(len(self)):
+            s, p, o = self.get(tid)
+            try:
+                schema.check(types.get(s), p, types.get(o))
+            except SchemaError as exc:
+                failures.append(f"{(s, p, o)}: {exc}")
+        if failures:
+            shown = "\n- ".join(failures[:10])
+            more = f"\n... and {len(failures) - 10} more" if len(failures) > 10 else ""
+            raise SchemaError(f"{len(failures)} fact(s) break the new schema, nothing changed:\n- {shown}{more}")
+        changed = sum(1 for e in present if self._types.get(e) != types.get(e))
+        self.schema = schema
+        self._types = types
+        return changed
+
+    def _schema_for(self, action: str) -> Schema:
+        if self.schema is None:
+            raise SchemaError(f"{action} requires a schema")
+        return self.schema
+
+    def rename_class(self, old: str, new: str, version=KEEP) -> int:
+        """Rename a class in the schema and on every entity. Returns how many entities changed type.
+
+        version: the new schema version (default: keep the current one).
+        """
+        schema = self._schema_for("rename_class").rename_class(old, new, version)
+        return self.migrate(schema, classes={old: new})
+
+    def merge_classes(self, classes: Sequence[str], into: str, version=KEEP) -> int:
+        """Merge classes into one, in the schema and on every entity. See Schema.merge_classes()."""
+        schema = self._schema_for("merge_classes").merge_classes(classes, into, version)
+        return self.migrate(schema, classes={c: into for c in classes})
+
+    def split_class(self, old: str, assign: Mapping[str, str], version=KEEP) -> int:
+        """Split a class into new subclasses and retype entities. Returns how many entities changed type.
+
+        assign: {entity: new class}. Every entity must currently have type
+        `old`. The new classes are the values of `assign` and must not exist
+        yet. `old` stays as their parent, and entities not in `assign` keep it.
+        """
+        current = self._schema_for("split_class")
+        if not assign:
+            raise ValueError("assign must map at least one entity to a new class")
+        for name in assign:
+            entity = self.canonical(name)
+            if self._types.get(entity) != old:
+                raise ValueError(f"'{name}' has type {self._types.get(entity)!r}, not '{old}'")
+        schema = current.split_class(old, sorted(set(assign.values())), version)
+        return self.migrate(schema, entities=assign)
 
     def remove_source(self, source: str) -> int:
         """Remove everything that came from `source`. Returns the number of triples deleted.

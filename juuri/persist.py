@@ -25,7 +25,7 @@ from .schema import Schema, SchemaError
 from .temporal import parse_date
 
 FORMAT = "juuri-store"
-VERSION = 1
+VERSION = 2  # 2 added schema_version to provenance records
 
 _REQUIRED = (
     "schema", "terms", "triples", "provenance", "types", "aliases",
@@ -62,7 +62,7 @@ def dump(store, include_embeddings: bool = True) -> Dict[str, Any]:
         "terms": [store._terms.string(i) for i in range(len(store._terms))],
         "triples": [[store._s[i], store._p[i], store._o[i]] for i in range(n)],
         "provenance": [
-            [[r.source, r.chunk_id, r.confidence, r.timestamp, r.valid_from, r.valid_to] for r in store._prov.get(i, ())]
+            [[r.source, r.chunk_id, r.confidence, r.timestamp, r.valid_from, r.valid_to, r.schema_version] for r in store._prov.get(i, ())]
             for i in range(n)
         ],
         "types": dict(store._types),
@@ -158,10 +158,16 @@ def _vectors(value: object, label: str) -> Dict[str, List[float]]:
     return {k: _unpack(v, f"{label}[{k!r}]") for k, v in value.items()}
 
 
-def _record(rec: object, where: str) -> Provenance:
-    if not isinstance(rec, (list, tuple)) or len(rec) != 6:
-        raise _fail(f"{where} must be [source, chunk_id, confidence, timestamp, valid_from, valid_to]")
-    source, chunk, conf, stamp, valid_from, valid_to = rec
+def _record(rec: object, where: str, file_version: int) -> Provenance:
+    fields = ["source", "chunk_id", "confidence", "timestamp", "valid_from", "valid_to"]
+    if file_version >= 2:
+        fields.append("schema_version")
+    if not isinstance(rec, (list, tuple)) or len(rec) != len(fields):
+        raise _fail(f"{where} must be [{', '.join(fields)}]")
+    source, chunk, conf, stamp, valid_from, valid_to = rec[:6]
+    schema_version = rec[6] if file_version >= 2 else None
+    if schema_version is not None and (not isinstance(schema_version, str) or not schema_version.strip()):
+        raise _fail(f"{where}: schema_version must be a non-empty string or null")
     for label, value in (("source", source), ("chunk_id", chunk)):
         if value is not None and not isinstance(value, str):
             raise _fail(f"{where}: {label} must be a string or null")
@@ -180,7 +186,7 @@ def _record(rec: object, where: str) -> Provenance:
             raise _fail(f"{where}: {label} must be a YYYY-MM-DD date or null, got {value!r}")
     if valid_from and valid_to and valid_from > valid_to:
         raise _fail(f"{where}: valid_from {valid_from} is after valid_to {valid_to}")
-    return Provenance(source, chunk, conf, stamp, valid_from, valid_to)
+    return Provenance(source, chunk, conf, stamp, valid_from, valid_to, schema_version)
 
 
 def restore(cls, data: Any):
@@ -227,7 +233,7 @@ def restore(cls, data: Any):
     for i, recs in enumerate(provenance):
         if not isinstance(recs, list):
             raise _fail(f"provenance[{i}] must be a list")
-        records.append([_record(r, f"provenance[{i}][{j}]") for j, r in enumerate(recs)])
+        records.append([_record(r, f"provenance[{i}][{j}]", version) for j, r in enumerate(recs)])
     chunks = _str_map(data["chunks"], "chunks")
     chunk_sources = _str_map(data["chunk_sources"], "chunk_sources")
     summaries = _str_map(data["summaries"], "summaries")

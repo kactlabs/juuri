@@ -29,7 +29,7 @@ _PREFIXES = (
     ("xsd", "http://www.w3.org/2001/XMLSchema#"),
 )
 
-_PROVENANCE_PROPERTIES = ("source", "chunk", "confidence", "validFrom", "validTo", "recordedAt")
+_PROVENANCE_PROPERTIES = ("source", "chunk", "confidence", "validFrom", "validTo", "recordedAt", "schemaVersion")
 
 
 def _literal(text: str) -> str:
@@ -97,7 +97,8 @@ def to_turtle(
 
     blocks: List[str] = [
         "\n".join(f"@prefix {name}: <{uri}> ." for name, uri in _PREFIXES) + f"\n@prefix juuri: <{base}vocab/> .",
-        _block(f"<{base}>", [("a", "owl:Ontology"), ("rdfs:comment", _literal("Exported from juuri."))]),
+        _block(f"<{base}>", [("a", "owl:Ontology"), ("rdfs:comment", _literal("Exported from juuri."))]
+               + ([("owl:versionInfo", _literal(schema.version))] if schema is not None and schema.version else [])),
     ]
 
     declared = set()
@@ -191,6 +192,8 @@ def to_turtle(
                 if rec.valid_to:
                     pairs.append(("juuri:validTo", f'"{rec.valid_to}"^^xsd:date'))
                 pairs.append(("juuri:recordedAt", _datetime_literal(rec.timestamp)))
+                if rec.schema_version:
+                    pairs.append(("juuri:schemaVersion", _literal(rec.schema_version)))
                 blocks.append(_block("[]", pairs))
 
     text = "\n\n".join(blocks) + "\n"

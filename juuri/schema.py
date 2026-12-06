@@ -10,6 +10,7 @@ _SIMPLE_RULES = {"transitive", "symmetric"}
 _PARAM_RULES = {"implies", "inverse"}
 _SIMPLE_CONSTRAINTS = {"functional", "inverse_functional"}
 _COUNT_CONSTRAINTS = {"min", "max"}
+KEEP = object()  # default for `version` in rename_class / merge_classes / split_class: keep the current version
 
 
 class SchemaError(ValueError):
@@ -36,6 +37,8 @@ class Schema:
     validate() for min/max. add() does not reject facts that break them.
     Cardinality is not checked on insert because min cannot be judged until
     the facts are in, and a max depends on the facts' validity dates.
+    version: an optional label for this version of the ontology, e.g. "2024-06" or "v3".
+        Every fact added under the schema records it. juuri does not order versions.
     """
 
     def __init__(
@@ -46,7 +49,11 @@ class Schema:
         subclasses: Optional[Mapping[str, str]] = None,
         constraints: Optional[Mapping[str, Union[str, Sequence[str]]]] = None,
         disjoint: Optional[Iterable[Sequence[str]]] = None,
+        version: Optional[str] = None,
     ) -> None:
+        if version is not None and (not isinstance(version, str) or not version.strip()):
+            raise SchemaError("version must be a non-empty string or None")
+        self.version = version
         self.classes = set(classes)
         self.relations: Dict[str, Tuple[str, str]] = dict(relations)
         self.rules: Dict[str, str] = dict(rules or {})
@@ -149,6 +156,7 @@ class Schema:
             "subclasses": {n: self.subclasses[n] for n in sorted(self.subclasses)},
             "constraints": {n: list(self.constraints[n]) for n in sorted(self.constraints)},
             "disjoint": [list(p) for p in self.disjoint],
+            "version": self.version,
         }
 
     @classmethod
@@ -156,7 +164,7 @@ class Schema:
         """Rebuild a schema from to_dict() output. Raises SchemaError if the data is malformed."""
         if not isinstance(data, Mapping):
             raise SchemaError("schema data must be an object")
-        unknown = set(data) - {"classes", "relations", "rules", "subclasses", "constraints", "disjoint"}
+        unknown = set(data) - {"classes", "relations", "rules", "subclasses", "constraints", "disjoint", "version"}
         if unknown:
             raise SchemaError(f"unknown schema keys: {sorted(unknown)}")
 
@@ -187,6 +195,9 @@ class Schema:
             isinstance(p, (list, tuple)) and len(p) == 2 and all(isinstance(c, str) for c in p) for p in disjoint
         ):
             raise SchemaError("'disjoint' must be a list of [class, class] pairs")
+        version = data.get("version")
+        if version is not None and not isinstance(version, str):
+            raise SchemaError("'version' must be a string or null")
         return cls(
             strings(data.get("classes"), "classes"),
             {k: (v[0], v[1]) for k, v in relations.items()},
@@ -194,6 +205,91 @@ class Schema:
             string_map(data.get("subclasses", {}), "subclasses"),
             {k: list(v) for k, v in constraints.items()},
             [tuple(p) for p in disjoint],
+            version,
+        )
+
+    # -- migration: each returns a new Schema and leaves this one unchanged --
+
+    def rename_class(self, old: str, new: str, version=KEEP) -> "Schema":
+        """A copy with class `old` called `new` everywhere. `new` must not exist yet."""
+        if old not in self.classes:
+            raise SchemaError(f"undeclared class '{old}'")
+        if not isinstance(new, str) or not new.strip():
+            raise SchemaError("new class name must be a non-empty string")
+        if new in self.classes:
+            raise SchemaError(f"class '{new}' already exists: use merge_classes() to combine classes")
+        return self.merge_classes([old], new, version)
+
+    def merge_classes(self, classes: Sequence[str], into: str, version=KEEP) -> "Schema":
+        """A copy where every class in `classes` is replaced by `into`.
+
+        `into` may be one of `classes`, another existing class, or a new name.
+        Relations, subclasses and disjoint pairs are rewritten to use it.
+        Raises SchemaError if the merged class would get two different parent
+        classes, or if two of the merged classes are disjoint.
+        """
+        if isinstance(classes, str) or not classes:
+            raise SchemaError("classes must be a non-empty list of class names")
+        for cls in classes:
+            if cls not in self.classes:
+                raise SchemaError(f"undeclared class '{cls}'")
+        if not isinstance(into, str) or not into.strip():
+            raise SchemaError("into must be a non-empty class name")
+        mapping = {cls: into for cls in classes}
+
+        def m(cls: str) -> str:
+            return mapping.get(cls, cls)
+
+        subclasses: Dict[str, str] = {}
+        for child, parent in sorted(self.subclasses.items()):
+            c, p = m(child), m(parent)
+            if c == p:
+                continue  # a merged class was the parent of another merged class
+            if c in subclasses and subclasses[c] != p:
+                raise SchemaError(f"merged class '{c}' would have two parent classes: '{subclasses[c]}' and '{p}'")
+            subclasses[c] = p
+        disjoint = []
+        for a, b in self.disjoint:
+            if m(a) == m(b):
+                raise SchemaError(f"cannot merge disjoint classes '{a}' and '{b}'")
+            disjoint.append((m(a), m(b)))
+        return Schema(
+            {m(c) for c in self.classes},
+            {name: (m(d), m(r)) for name, (d, r) in self.relations.items()},
+            dict(self.rules),
+            subclasses,
+            {name: list(items) for name, items in self.constraints.items()},
+            disjoint,
+            self.version if version is KEEP else version,
+        )
+
+    def split_class(self, old: str, into: Sequence[str], version=KEEP) -> "Schema":
+        """A copy with new classes `into` added as subclasses of `old`.
+
+        `old` stays as their parent, so every relation that accepts `old`
+        accepts the new classes too and no stored fact breaks.
+        """
+        if old not in self.classes:
+            raise SchemaError(f"undeclared class '{old}'")
+        if isinstance(into, str) or not into:
+            raise SchemaError("into must be a non-empty list of new class names")
+        for cls in into:
+            if not isinstance(cls, str) or not cls.strip():
+                raise SchemaError("new class names must be non-empty strings")
+            if cls in self.classes:
+                raise SchemaError(f"class '{cls}' already exists")
+        if len(set(into)) != len(into):
+            raise SchemaError("into lists a class more than once")
+        subclasses = dict(self.subclasses)
+        subclasses.update({cls: old for cls in into})
+        return Schema(
+            self.classes | set(into),
+            dict(self.relations),
+            dict(self.rules),
+            subclasses,
+            {name: list(items) for name, items in self.constraints.items()},
+            self.disjoint,
+            self.version if version is KEEP else version,
         )
 
     def is_a(self, cls: str, ancestor: str) -> bool:
