@@ -113,6 +113,16 @@ class QueryResult:
                     lines.append(f"- {name}")
             if len(lines) > 1:
                 parts.append("\n".join(lines))
+        loose = [r.bindings for r in self.rows if not r.triples and "?entity" not in r.bindings and r.bindings]
+        if loose:
+            lines = ["RESULTS:"]
+            for bindings in loose:
+                line = "- " + ", ".join(f"{k}={v}" for k, v in sorted(bindings.items()))
+                if used + count(line) <= tokens:
+                    used += count(line)
+                    lines.append(line)
+            if len(lines) > 1:
+                parts.append("\n".join(lines))
         for i, chain in enumerate(self.chains, 1):
             text = chain.to_context(f"CHAIN {i}")
             if used + count(text) <= tokens:

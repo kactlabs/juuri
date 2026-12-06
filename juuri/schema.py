@@ -379,6 +379,49 @@ class Schema:
         start = self.without_module("learned") if old else self
         return start.with_module(module, new_version)
 
+    def with_constraints(self, constraints: Mapping[str, Union[str, Sequence[str]]], version=KEEP) -> "Schema":
+        """A copy with extra constraints on existing relations, added to the ones already there.
+
+        Without modules they are added to the schema itself. With modules
+        they go into a module named "shapes", created or replaced as needed,
+        which requires the modules that declare those relations.
+        """
+        for rel in constraints:
+            if rel not in self.relations:
+                raise SchemaError(f"constraint for undeclared relation '{rel}'")
+        new_version = self.version if version is KEEP else version
+        if not self.modules:
+            merged = {n: list(c) for n, c in self.constraints.items()}
+            for rel, items in constraints.items():
+                for item in [items] if isinstance(items, str) else items:
+                    if item not in merged.setdefault(rel, []):
+                        merged[rel].append(item)
+            return Schema(self.classes, self.relations, self.rules, self.subclasses, merged, self.disjoint, new_version)
+        old = self.modules.get("shapes")
+        merged = {n: list(c) for n, c in (old.constraints.items() if old else ())}
+        for rel, items in constraints.items():
+            for item in [items] if isinstance(items, str) else items:
+                if item not in merged.setdefault(rel, []):
+                    merged[rel].append(item)
+        base = self._base.relations if self._base is not None else {}
+        requires: List[str] = []
+        used = set(merged) | {i.split(":", 1)[1] for items in merged.values() for i in items if i.startswith("exclusive:")}
+        for rel in sorted(used - set(base)):
+            for module in self.modules.values():
+                if module.name != "shapes" and rel in module.relations:
+                    if module.name not in requires:
+                        requires.append(module.name)
+                    break
+        module = Module("shapes", constraints=merged, requires=requires)
+        start = self.without_module("shapes") if old else self
+        return start.with_module(module, new_version)
+
+    def to_shacl(self, path: Optional[str] = None, base: str = "http://example.org/juuri/") -> str:
+        """The constraints as SHACL shapes (Turtle). See juuri.shacl."""
+        from .shacl import to_shacl
+
+        return to_shacl(self, path, base)
+
     def flatten(self) -> "Schema":
         """A copy with the same classes and relations and no module layers."""
         return Schema(self.classes, self.relations, self.rules, self.subclasses,

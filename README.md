@@ -346,6 +346,30 @@ Two more forms work with classes. A match can add `"types": {"?p": "Player"}`, s
 
 A term starting with `?` is a variable. Unknown keys, undeclared relations, relation variables and partial dates raise `jr.QueryError`. A name that matches no entity raises `QueryError`, and so does a name that matches several, with the candidates listed. It never guesses. There is no OR, NOT or counting. Check the output of `ask` for your own model: a wrong query that is still valid runs and returns wrong rows.
 
+**SPARQL subset**
+
+```python
+result = store.sparql("""
+    SELECT ?player ?team WHERE {
+        ?player rel:PLAYED_FOR ?team .
+        ?player a class:Player .
+        ?captain rel:CAPTAINED ?team .
+        ?captain rdfs:label "MS Dhoni"
+    } LIMIT 10
+""")
+result.rows[0].bindings       # {'?player': 'Jadeja', '?team': 'CSK'}
+print(result.to_context())    # the facts behind the rows, cited
+```
+
+`sparql()` runs a SELECT over the graph with the IRIs of the Turtle export, so queries written against an export also work here. Pass the same `base` as `to_turtle()`. The built-in prefixes are `rel:`, `class:` and `entity:` under that base (entity names percent-encoded, e.g. `entity:MS%20Dhoni`), plus `rdf:` and `rdfs:`. `PREFIX` declares more.
+
+- Supported: `PREFIX`, `SELECT [DISTINCT] ?vars` or `*`, `WHERE { ... }` with triple patterns separated by `.`, and `LIMIT`.
+- `?x a class:Player` (or `rdf:type`) includes subclasses and memberships.
+- `?x rdfs:label "MS Dhoni"` finds an entity by name or synonym, and `?x rdfs:label ?name` binds its name.
+- `as_of=` limits facts and memberships to one day. With inference on, inferred facts match too.
+- Anything else raises `jr.SparqlError` (a `QueryError`) with what is not supported. That includes `FILTER`, `OPTIONAL`, `UNION`, `ORDER BY`, aggregates, property paths, blank nodes, `ASK`/`CONSTRUCT`, and variables in place of a relation or class. Nothing is silently ignored.
+- The result is the same `QueryResult` as `query()`, with each row's facts and provenance.
+
 **Evaluate retrieval**
 
 ```python
@@ -620,6 +644,26 @@ Only the ontology is read. Individuals, facts and provenance in the file are cou
 A single `owl:versionInfo` on the ontology becomes the schema's `version`. Names come from the `rdfs:label` if there is exactly one. Otherwise juuri uses the last part of the IRI. Comments, `rdfs:seeAlso`, `rdfs:isDefinedBy` and `owl:versionInfo` are ignored.
 
 By default, anything else makes the import fail with `jr.OntologyError`, and the error lists every unsupported construct. Examples are `owl:imports`, `owl:equivalentClass`, `owl:someValuesFrom`, property chains, datatype properties, a relation without exactly one domain and range, and a class with a second parent. `strict=False` skips each of these and records it in `skipped`. A skipped construct is left out, never approximated. For example, a second parent class is dropped, while the first parent by name is kept. An `owl:inverseOf` that does not fit because the relation already has a rule is stored on the other relation when that one is free. A result that is not a valid schema, such as a subclass cycle or two classes with the same name, raises `OntologyError` even with `strict=False`. `OntologyError` is a subclass of `SchemaError`.
+
+**SHACL shapes**
+
+```python
+print(schema.to_shacl())                                 # constraints as SHACL (Turtle)
+result = jr.import_shacl(schema, data=shapes_ttl)        # or path=..., needs: pip install juuri[rdf]
+store = jr.TripleStore(schema=result.schema)
+jr.import_shacl(schema, path="shapes.ttl", strict=False).skipped
+```
+
+SHACL is another way to write juuri's constraints. Shapes become ordinary constraints on a copy of the schema, so `validate()` and `conflicts()` check them.
+
+| juuri | SHACL |
+|---|---|
+| `min:N` / `max:N` on R | `sh:targetClass <domain of R>` with `sh:property [ sh:path R ; sh:minCount / sh:maxCount N ]` |
+| `functional` on R | the same with `sh:maxCount 1` and `juuri:constraint "functional"` |
+| `inverse_functional` on R | `sh:targetClass <range of R>` with `[ sh:path [ sh:inversePath R ] ; sh:maxCount 1 ]` |
+| `exclusive:S` on R | `[ sh:path R ; sh:disjoint S ]` |
+
+Classes and relations are matched by `rdfs:label` or the end of their IRI, so `to_shacl()` output reads back under any base. A shape must target a relation's domain class, or its range on an inverse path. That is where juuri attaches constraints. `sh:class` is accepted when it names the declared range. Other targets and constraints make the import fail with `jr.OntologyError`, and the error lists them. Examples are `sh:targetNode`, `sh:datatype`, `sh:closed`, `sh:pattern`, `sh:or` and `sh:node`. `strict=False` skips them and lists each one in `skipped`. Constraints that clash with the schema's own, such as two different `max` values, raise `OntologyError`. In a schema built from modules, the shapes go into a module called `shapes`. juuri does not run SHACL itself: `validate()` and `conflicts()` check the imported constraints, and you can give the exported shapes to a SHACL engine.
 
 **Export**
 

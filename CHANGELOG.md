@@ -55,6 +55,9 @@ Phase 2: the ontology layer (see `juuri-phase2-ontology.md`).
 - `TripleStore.end_fact()` closes an open period, recorded as `repair="ended"`.
 - Two ways to declare an ontology in Python: `Ontology`, `Class` and `Relation` for class style, and `SchemaBuilder` for a fluent builder. Both build a `Schema` or a `Module`.
 - Typed schema errors with fix hints: `SchemaViolation` and its subclasses `UndeclaredRelationError`, `UndeclaredClassError`, `MissingTypeError`, `DomainError`, `RangeError`, `TypeConflictError` and `DisjointClassError`. Each has `kind`, `reason`, `hint` and `details`. Adds `Schema.violation()`.
+- SHACL: `Schema.to_shacl()` exports constraints as shapes, and `import_shacl()` reads shapes back as constraints, strict by default. Adds `ShaclImport` and `Schema.with_constraints()`.
+- SPARQL subset: `TripleStore.sparql()` runs SELECT queries with basic graph patterns, `a` / `rdf:type`, `rdfs:label`, `DISTINCT` and `LIMIT`, over the Turtle export's IRIs. Adds `SparqlError`.
+- `QueryResult.to_context()` lists rows that have bindings but no facts.
 - Structured queries: `"types"` and `"subclasses"` on `match`, and a new `instances` op. Both are described in the `ask()` prompt, which now also lists the class hierarchy.
 
 ### Changed

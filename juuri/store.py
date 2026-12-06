@@ -31,6 +31,7 @@ from .query import build_prompt as build_query_prompt
 from .resolve import MergeCandidate, name_score
 from .retrieve import Fact, Hit, Hits, cosine, estimate_tokens, top_seeds
 from .retrieve import _refs, _validity_note
+from .sparql import run_sparql
 from .schema import (KEEP, DisjointClassError, Module, Schema, SchemaError, SchemaViolation,
                      TypeConflictError)
 from .temporal import DateLike, covers, parse_as_of, parse_date
@@ -758,6 +759,15 @@ class TripleStore:
     def tune(self, embedder, cases, grid, tokens: int = 2000, count_tokens=None) -> List[Evaluation]:
         """Try every combination of retrieval settings in `grid`. Returns evaluations, best first."""
         return tune_retrieval(self, embedder, cases, grid, tokens, count_tokens)
+
+    def sparql(self, text: str, base: str = "http://example.org/juuri/", as_of: DateLike = None) -> QueryResult:
+        """Run a SELECT query in a small SPARQL subset, using the Turtle export's IRIs under `base`.
+
+        Rows bind variables to entity names, with the facts and provenance
+        behind each row, as in query(). See juuri.sparql for what is
+        supported. Anything else raises SparqlError.
+        """
+        return run_sparql(self, text, base, as_of)
 
     def query(self, spec) -> QueryResult:
         """Run a structured query (a dict or JSON string). See juuri.query for the format.
