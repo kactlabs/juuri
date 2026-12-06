@@ -27,6 +27,7 @@ _PREFIXES = (
     ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
     ("owl", "http://www.w3.org/2002/07/owl#"),
     ("xsd", "http://www.w3.org/2001/XMLSchema#"),
+    ("skos", "http://www.w3.org/2004/02/skos/core#"),
 )
 
 _PROVENANCE_PROPERTIES = ("source", "chunk", "confidence", "validFrom", "validTo", "recordedAt", "schemaVersion")
@@ -82,6 +83,7 @@ def to_turtle(
     include_provenance: bool = True,
     as_of: DateLike = None,
     include_undated: bool = True,
+    include_inferred: bool = False,
 ) -> str:
     """Export the store as Turtle. See TripleStore.to_turtle()."""
     if not isinstance(base, str) or not _BASE.match(base):
@@ -91,7 +93,7 @@ def to_turtle(
         return f"<{base}{kind}/{quote(name, safe='')}>"
 
     schema = store.schema
-    triples = sorted(store.find(as_of=as_of, include_undated=include_undated))
+    triples = sorted(store.find(as_of=as_of, include_undated=include_undated, inferred=include_inferred))
     entities = sorted({t[0] for t in triples} | {t[2] for t in triples})
     used_relations = sorted({t[1] for t in triples})
 
@@ -164,7 +166,9 @@ def to_turtle(
     for name in entities:
         cls = store.type_of(name)
         types = ["owl:NamedIndividual"] + ([iri("class", cls)] if cls else [])
-        blocks.append(_block(iri("entity", name), [("a", ", ".join(types)), ("rdfs:label", _literal(name))]))
+        pairs = [("a", ", ".join(types)), ("rdfs:label", _literal(name))]
+        pairs += [("skos:altLabel", _literal(alias)) for alias in store.aliases(name) if alias != name]
+        blocks.append(_block(iri("entity", name), pairs))
 
     exported = set(entities)
     for alias, canonical in sorted(set(store._aliases.values())):
@@ -179,6 +183,8 @@ def to_turtle(
     if include_provenance:
         for s, p, o in triples:
             for rec in store.provenance(s, p, o):
+                if rec.inferred:
+                    continue  # an inferred triple has no evidence to describe
                 pairs = [("a", "rdf:Statement"), ("rdf:subject", iri("entity", s)),
                          ("rdf:predicate", iri("rel", p)), ("rdf:object", iri("entity", o))]
                 if rec.source:
@@ -202,7 +208,7 @@ def to_turtle(
     return text
 
 
-def to_networkx(store, as_of: DateLike = None, include_undated: bool = True):
+def to_networkx(store, as_of: DateLike = None, include_undated: bool = True, include_inferred: bool = False):
     """Export the store as a networkx.MultiDiGraph. See TripleStore.to_networkx()."""
     try:
         import networkx as nx
@@ -210,8 +216,9 @@ def to_networkx(store, as_of: DateLike = None, include_undated: bool = True):
         raise ImportError("to_networkx() needs networkx: pip install networkx") from exc
 
     graph = nx.MultiDiGraph()
-    for s, p, o in sorted(store.find(as_of=as_of, include_undated=include_undated)):
+    for s, p, o in sorted(store.find(as_of=as_of, include_undated=include_undated, inferred=include_inferred)):
         records = store.provenance(s, p, o)
+        inferred = bool(records) and all(r.inferred for r in records)
         confidences = [r.confidence for r in records if r.confidence is not None]
         for name in (s, o):
             if name not in graph:
@@ -227,5 +234,6 @@ def to_networkx(store, as_of: DateLike = None, include_undated: bool = True):
                 key=lambda period: (period[0] or "", period[1] or "9999-12-31"),
             ),
             provenance=tuple(records),
+            inferred=inferred,
         )
     return graph

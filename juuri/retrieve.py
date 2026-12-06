@@ -128,7 +128,7 @@ def _validity_note(provenance) -> str:
 def _refs(hit: "Hit") -> List[str]:
     refs: List[str] = []
     for p in hit.provenance:
-        ref = p.chunk_id or p.source
+        ref = "inferred" if p.inferred else p.chunk_id or p.source
         if ref and ref not in refs:
             refs.append(ref)
     return refs or ["no source"]

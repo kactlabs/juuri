@@ -20,6 +20,7 @@ v0.4: the knowledge-graph RAG loop works end to end, with temporal facts, root-c
 | Temporal | `valid_from` / `valid_to` on facts, "as of" queries, fact history |
 | Re-ingest | Re-ingesting a named source replaces only that source's facts |
 | Resolve | Merge names for the same entity (`sameAs`), with suggestions |
+| Link | Synonyms, and scored linking of new mentions to existing entities, with review |
 | Retrieve | Vector search for seed entities, then k-hop expansion |
 | Traverse | Paths between entities, root-cause and blast-radius chains |
 | Communities | Groups of linked entities with cited LLM summaries, for broad questions |
@@ -93,7 +94,7 @@ Adding the same fact again from another source keeps one triple and adds a secon
 
 With a schema, `add()` rejects undeclared relations and wrong subject or object types by raising `jr.SchemaError`. Pass types the first time an entity appears: `store.add("Dhoni", "PLAYED_FOR", "CSK", "Player", "Team")`. The type is remembered afterwards. Subclasses count as their parent class (`subclasses={"Batsman": "Player"}`).
 
-Rules (`transitive`, `symmetric`, `implies:REL`, `inverse:REL`) are validated and stored. `verify` uses `symmetric`, `inverse` and `implies`, and all of them are written to the Turtle export. `transitive` is stored and exported but not applied anywhere.
+Rules (`transitive`, `symmetric`, `implies:REL`, `inverse:REL`) are validated and stored. `verify` uses `symmetric`, `inverse` and `implies`, and all of them are written to the Turtle export. With inference switched on (see Inference), all four are applied to the stored facts.
 
 Constraints (`functional`, `inverse_functional`, `exclusive:REL`, `min:N`, `max:N`) are a separate argument, `constraints=`. `conflicts()` checks the first three and `validate()` checks `min`/`max` (see below). `add()` does not reject facts that break them.
 
@@ -170,6 +171,29 @@ store.aliases("MS Dhoni")
 
 After a merge, the alias name works in `add`, `find`, `paths`, `root_cause`, `blast_radius` and `verify`. Merging entities of different types raises `SchemaError`. `resolve_entities()` defaults to `min_score=1.0` on purpose: "Dhoni" and "MS Dhoni" score 0.9, and short names can match several different entities, so review those with `suggest_merges()` first. Pass `min_embedding` to `suggest_merges` to add suggestions from stored vectors.
 
+**Synonyms and linking**
+
+```python
+store.add_synonym("Chennai Super Kings", "CSK", "Chennai")      # like skos:altLabel
+store.link("Royal Challengers")                                # scored candidates, nothing changes
+# [LinkCandidate(entity='Royal Challengers Bangalore', score=0.9, label=..., lexical=0.9, embedding=None, ...)]
+
+store.ingest(docs, llm, link=True)                             # link new mentions to existing entities
+store.ingest(docs, llm, link=jr.Linker(min_score=0.95), embedder=embedder)
+for r in store.link_reviews():                                 # mentions juuri would not decide
+    print(r.to_context())
+# LINK? 'Delhi' [Team] in news.txt#0
+#   0.90 Delhi Capitals (one name's words are all in the other)
+#   0.90 Delhi Daredevils (one name's words are all in the other)
+store.review_link("Delhi", "Delhi Capitals")                  # merge it, or review_link("Delhi") to keep it separate
+```
+
+A synonym is another name for an entity that works everywhere the name does, the same as an alias left by `merge()`. `add_synonym` refuses a name that is already another entity (use `merge`) or another entity's synonym. `synonyms(entity)` lists them. The Turtle export writes them as `skos:altLabel`.
+
+`link()` and `ingest(link=...)` score each candidate entity on three signals: name similarity with the entity's name, the same with each of its synonyms, and, with an `embedder`, the cosine similarity between the mention and the entity's stored vector (call `embed()` first). The lexical score is the best name or synonym match. The final score is the lexical score, or the average of lexical and embedding when that is higher. An embedding can raise a name match but never links on its own: an embedding-only candidate scores at most 0.5 and only shows up for review. Entities of a different type are never candidates.
+
+With `link=True`, a new mention is linked only if the best candidate scores at least `min_score` (0.92) and beats the next one by at least `min_margin` (0.1). The mention becomes a synonym of that entity. A name whose words are all in another, like "Royal Challengers" for "Royal Challengers Bangalore" (0.9), therefore needs embedding support to link. A close spelling such as "Mumbai Indian" links on its own. Anything less certain is stored as its own entity, never merged silently, and listed by `link_reviews()` with its scored candidates and chunks. `review_link(mention, entity)` merges it, and `review_link(mention)` keeps it separate. Reviews are saved with the store and removed with their source. Linking is off by default, and an exact name or synonym always wins. Linking compares each new mention with every entity, so it is slow on very large graphs.
+
 **Temporal facts**
 
 ```python
@@ -234,6 +258,36 @@ for run in store.tune(embedder, cases, {"hops": [0, 1, 2], "seeds": [1, 3]}):   
 ```
 
 Metrics are hit rate, coverage (recall), precision, mean reciprocal rank, and context coverage (how many gold facts survive the `to_context` token budget). Gold facts that are not in the graph at all are counted separately, so an ingestion miss is not blamed on retrieval. Precision is low by design, because retrieval returns neighbouring facts. `tune` sorts by coverage, then hit rate, then fewest context tokens. With few cases many settings tie, so read the other columns before trusting the top row.
+
+**Inference**
+
+```python
+store = jr.TripleStore(schema=schema, inference="auto")   # or store.set_inference("auto")
+store.add("Ranchi", "PART_OF", "Jharkhand", "Place", "Place")
+store.add("Jharkhand", "PART_OF", "India")
+list(store.find("Ranchi", "PART_OF"))          # includes ('Ranchi', 'PART_OF', 'India')
+store.is_inferred("Ranchi", "PART_OF", "India")              # True
+store.derivations("Ranchi", "PART_OF", "India")
+# [Derivation(rule='transitive', relation='PART_OF', parents=(('Ranchi', 'PART_OF', 'Jharkhand'), ('Jharkhand', 'PART_OF', 'India')))]
+list(store.find(inferred=False))               # stated facts only
+
+store.set_inference("manual"); store.ingest(docs, llm); store.infer()   # bulk load, then one pass
+store.set_inference("off")                     # drops every inferred triple
+```
+
+The schema's rules are applied as stored, inferred triples: `transitive`, `symmetric`, `inverse:REL` (both ways) and `implies:REL`. You choose when.
+
+| Mode | Behaviour |
+|---|---|
+| `"off"` (default) | Nothing is inferred. |
+| `"auto"` | Computed now and kept up to date. Adding a fact fires only the rules it touches. Removing, merging, retyping, `remove_source`, `unload_module` and schema changes recompute everything. |
+| `"manual"` | Computed by `set_inference("manual")` and each `infer()`. An addition sets `inference_stale`. A removal or rewrite drops the inferred triples until the next `infer()`, so stale inferences never outlive their parents. |
+
+Inferred triples are kept apart from stated ones. Their provenance records have `inferred=True` and no source, and citations show them as `[inferred]`. They are never saved: `save()` writes stated facts and the mode, and `load()` recomputes them. `drop_inferred()` removes them at any time. A triple that is also stated keeps only its stated evidence, but `derivations()` still lists how the rules reach it, up to 3 per triple.
+
+- **Dates.** An inferred triple holds while its parents hold. `implies`, `inverse` and `symmetric` copy the parent's periods. A `transitive` step keeps only the overlap of both parents' periods, and nothing is inferred if they never overlap. A parent without dates counts as always valid. `find(as_of=...)` and `history()` use these periods.
+- **Schema.** An inference that breaks a relation's domain or range is skipped and counted in `InferenceStats.skipped`. An example is a `symmetric` rule on a relation whose domain and range differ. A `transitive` cycle does not produce `A PART_OF A`.
+- **Who sees them.** `find`, `history`, `retrieve`, `query`/`ask`, `verify`, `conflicts` and `validate` include inferred triples. Pass `inferred=False` to `find`, `history` or `validate` to leave them out. Traversals (`paths`, `root_cause`, `blast_radius`) and `communities` follow stated facts only, because inferred edges are shortcuts along the same chains. The exports leave them out unless `include_inferred=True`. `enforce_cardinality` only moves stated facts.
 
 **Conflicts**
 
@@ -462,7 +516,7 @@ store.to_turtle("graph.ttl", base="https://data.acme.com/kg/")   # OWL 2 vocabul
 g = store.to_networkx()          # networkx.MultiDiGraph, needs: pip install juuri[networkx]
 ```
 
-The Turtle file contains the schema as an ontology (classes, subclasses, relations with domain and range, transitive, symmetric, inverse and implies rules, functional constraints, `max:0`/`max:1` restrictions, disjoint classes, the schema version as `owl:versionInfo`), the entities, merged aliases as `owl:sameAs`, and the facts. With `include_provenance=True` (the default) each evidence record becomes an `rdf:Statement` with its source, chunk, confidence, dates and recording time, which you can query in SPARQL. `min:N` and `max:N` above 1 are outside OWL 2 RL, so they are written as a `juuri:cardinality` annotation, which OWL tools ignore and `import_turtle` reads back. The output is deterministic. In the networkx graph each fact is an edge keyed by its predicate, with `sources`, `chunks`, `confidence`, `periods` and `provenance` attributes. Both exports are copies, and both accept `as_of`.
+The Turtle file contains the schema as an ontology (classes, subclasses, relations with domain and range, transitive, symmetric, inverse and implies rules, functional constraints, `max:0`/`max:1` restrictions, disjoint classes, the schema version as `owl:versionInfo`), the entities, merged aliases and synonyms as `owl:sameAs` and `skos:altLabel`, and the facts. With `include_provenance=True` (the default) each evidence record becomes an `rdf:Statement` with its source, chunk, confidence, dates and recording time, which you can query in SPARQL. `min:N` and `max:N` above 1 are outside OWL 2 RL, so they are written as a `juuri:cardinality` annotation, which OWL tools ignore and `import_turtle` reads back. The output is deterministic. In the networkx graph each fact is an edge keyed by its predicate, with `sources`, `chunks`, `confidence`, `periods` and `provenance` attributes. Both exports are copies, and both accept `as_of`.
 
 ## Limitations
 
@@ -470,7 +524,8 @@ The Turtle file contains the schema as an ontology (classes, subclasses, relatio
 - Vector search compares the query with every entity. There is no ANN index.
 - Only entities are embedded, not edges.
 - Merges and source removals rebuild the store, and `suggest_merges` compares every pair within a type, so they are slow on large graphs.
-- `verify` applies rules one step at a time. There is no rule chaining, and it ignores time, so retrieve with `as_of` first.
+- `verify` applies rules one step at a time and ignores time, so retrieve with `as_of` first. With inference on, retrieved hits already include chained, dated inferences.
+- Inference handles `transitive`, `symmetric`, `inverse` and `implies` only. There are no property chains. Removing or rewriting facts recomputes every inferred triple.
 - Constraints are checked on demand by `conflicts()` and `validate()`, and exported to OWL where OWL 2 RL allows it, but never enforced by `add()`.
 - Community detection is Louvain, not Leiden, and untested on large graphs.
 - Ollama is the only built-in backend.

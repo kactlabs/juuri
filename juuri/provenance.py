@@ -24,6 +24,9 @@ class Provenance:
         "keep_type" (the entity's known type replaced the extracted one),
         "review" (released from quarantine by hand) or "retry" (released by
         retry_quarantine() after the schema changed).
+    inferred: True for a record made by rule inference (TripleStore.infer()).
+        Such a record has no source, is never saved, and disappears when the
+        inferred triples are rebuilt. See TripleStore.derivations().
     """
 
     source: Optional[str]
@@ -34,6 +37,7 @@ class Provenance:
     valid_to: Optional[str] = None
     schema_version: Optional[str] = None
     repair: Optional[str] = None
+    inferred: bool = False
 
     @property
     def key(self) -> Tuple:

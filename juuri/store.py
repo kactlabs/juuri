@@ -17,7 +17,10 @@ from .export import to_turtle as export_turtle
 from .paths import Chain
 from .persist import dump, read, restore, write
 from .provenance import Provenance
+from .infer import MODES as INFERENCE_MODES
+from .infer import Derivation, InferenceStats, Reasoner
 from .learn import CANDIDATE_KINDS, Suggestion
+from .link import LinkCandidate, Linker, LinkReview
 from .learn import suggest as suggest_ontology
 from .quarantine import INGEST_KINDS, KINDS, REPAIRS, Quarantined, parse_policy
 from .query import QueryResult, parse_query, run_query
@@ -89,7 +92,9 @@ class TripleStore:
     the triples that use it, so lookups are fast in any direction.
     """
 
-    def __init__(self, schema: Optional[Schema] = None) -> None:
+    def __init__(self, schema: Optional[Schema] = None, inference: str = "off") -> None:
+        if inference not in INFERENCE_MODES:
+            raise ValueError(f"inference must be one of {list(INFERENCE_MODES)}")
         self.schema = schema
         self._types: Dict[str, str] = {}
         self._terms = Interner()
@@ -110,6 +115,12 @@ class TripleStore:
         self._aliases: Dict[str, Tuple[str, str]] = {}
         self._quarantine: Dict[int, Quarantined] = {}
         self._quarantine_next = 1
+        # normalised mention -> mentions ingest could not link with confidence
+        self._link_reviews: Dict[str, LinkReview] = {}
+        self._inference = inference
+        self._derivations: Dict[int, List[Derivation]] = {}
+        self._inference_stale = False
+        self._inference_skipped = 0
 
     def __len__(self) -> int:
         return len(self._s)
@@ -172,6 +183,9 @@ class TripleStore:
         version = self.schema.version if self.schema is not None else None
         record = Provenance(source, chunk_id, confidence, ts, valid_from, valid_to, version, repair)
         records = self._prov.setdefault(tid, [])
+        promoted = bool(records) and all(r.inferred for r in records)
+        if promoted:
+            records.clear()  # an inferred triple is now stated: its own evidence decides when it holds
         for i, existing in enumerate(records):
             if existing.key == record.key:
                 if (existing.schema_version, existing.repair) != (version, repair):
@@ -179,17 +193,28 @@ class TripleStore:
                 break
         else:
             records.append(record)
+        if self._inference == "auto":
+            if promoted:
+                self._reinfer()  # its periods may have shrunk, so recompute everything
+            else:
+                self._run_rules([tid])
+        elif self._inference == "manual":
+            self._inference_stale = True
         return tid
 
     def _steps(self, entity: str, predicates, direction: str, as_of: Optional[str] = None, include_undated: bool = True) -> List[Tuple[int, str]]:
         """Edges leaving `entity` as (triple id, entity reached), in insertion order."""
         out: List[Tuple[int, str]] = []
         for tid in self._touching(entity, "out" if direction == "both" else direction, as_of, include_undated):
+            if not self._stated(tid):
+                continue  # traversals follow stated facts: inferred edges are shortcuts of the same chains
             if predicates is None or self._terms.string(self._p[tid]) in predicates:
                 end = self._o[tid] if direction in ("out", "both") else self._s[tid]
                 out.append((tid, self._terms.string(end)))
         if direction == "both":
             for tid in self._touching(entity, "in", as_of, include_undated):
+                if not self._stated(tid):
+                    continue
                 if predicates is None or self._terms.string(self._p[tid]) in predicates:
                     out.append((tid, self._terms.string(self._s[tid])))
         return out
@@ -373,18 +398,23 @@ class TripleStore:
         self._rebuild({old: new})
         return before - len(self)
 
-    def _rebuild(self, mapping: Dict[str, str], drop_source: Optional[str] = None, drop_ids: Optional[set] = None) -> None:
+    def _rebuild(self, mapping: Dict[str, str], drop_source: Optional[str] = None, drop_ids: Optional[set] = None,
+                 reinfer: bool = True) -> None:
         """Re-insert every triple with entity names replaced per `mapping`.
 
         If drop_source is set, that source's provenance is removed and triples
         left with no provenance are dropped. Triples whose ID is in drop_ids
-        are dropped.
+        are dropped. Inferred triples are always dropped, and recomputed
+        afterwards in "auto" mode unless reinfer=False.
         """
         old = []
         for t in range(len(self._s)):
             if drop_ids and t in drop_ids:
                 continue
             records = self._prov.get(t, [])
+            if records and all(r.inferred for r in records):
+                continue
+            records = [r for r in records if not r.inferred]
             if drop_source is not None:
                 remaining = [r for r in records if r.source != drop_source]
                 if records and not remaining:
@@ -402,6 +432,9 @@ class TripleStore:
             for r in records:
                 if not any(k.key == r.key for k in kept):
                     kept.append(r)
+        self._derivations = {}
+        if reinfer:
+            self._data_changed()
 
     def suggest_merges(self, threshold: float = 0.85, min_embedding: Optional[float] = None) -> List[MergeCandidate]:
         """Suggest entity pairs that may be the same thing. Nothing is merged.
@@ -483,6 +516,8 @@ class TripleStore:
         adj: Dict[str, Dict[str, float]] = {}
         kept: List[Triple] = []
         for tid in range(len(self._s)):
+            if not self._stated(tid):
+                continue
             if day is not None and not covers(self._prov.get(tid, ()), day, include_undated):
                 continue
             s, p, o = self.get(tid)
@@ -604,6 +639,7 @@ class TripleStore:
         include_provenance: bool = True,
         as_of: DateLike = None,
         include_undated: bool = True,
+        include_inferred: bool = False,
     ) -> str:
         """Export the graph as Turtle (OWL 2 vocabulary). Returns the text, and writes it to `path` if given.
 
@@ -616,10 +652,12 @@ class TripleStore:
         recording time. as_of exports only facts valid on that day.
         `base` is the namespace for all IRIs: an http(s) URL ending in "/".
         The output is deterministic, so it diffs cleanly between runs.
+        Inferred triples are left out unless include_inferred=True (they
+        then have no rdf:Statement, since they have no evidence).
         """
-        return export_turtle(self, path, base, include_provenance, as_of, include_undated)
+        return export_turtle(self, path, base, include_provenance, as_of, include_undated, include_inferred)
 
-    def to_networkx(self, as_of: DateLike = None, include_undated: bool = True):
+    def to_networkx(self, as_of: DateLike = None, include_undated: bool = True, include_inferred: bool = False):
         """Export the graph as a networkx.MultiDiGraph (one-way: nothing is read back).
 
         Needs networkx (pip install networkx). Each entity is a node with
@@ -630,8 +668,10 @@ class TripleStore:
         and provenance (the full Provenance records).
         as_of keeps only facts valid on that day, as in find().
         The graph is a copy. Changing it does not change the store.
+        Inferred triples are left out unless include_inferred=True, and
+        then have an `inferred` attribute set to True.
         """
-        return export_networkx(self, as_of, include_undated)
+        return export_networkx(self, as_of, include_undated, include_inferred)
 
     def conflicts(
         self,
@@ -659,6 +699,7 @@ class TripleStore:
         include_undated: bool = True,
         relations: Optional[Sequence[str]] = None,
         limit: int = 1000,
+        inferred: bool = True,
     ) -> ValidationReport:
         """Find entities that break the schema's "min:N" / "max:N" constraints.
 
@@ -667,9 +708,10 @@ class TripleStore:
         same day. A fact with no dated evidence counts as holding every day,
         and a violation that relies on one is reported with undated=True.
         as_of: only facts valid on that day. include_undated=False ignores
-        undated facts. relations: only these relations. Requires a schema.
+        undated facts. relations: only these relations. inferred=False
+        ignores inferred triples. Requires a schema.
         """
-        return validate_cardinality(self, as_of, include_undated, relations, limit)
+        return validate_cardinality(self, as_of, include_undated, relations, limit, inferred)
 
     def evaluate(self, embedder, cases, tokens: int = 2000, count_tokens=None, **retrieve_args) -> Evaluation:
         """Score retrieval against gold cases. See juuri.evaluate for the case format.
@@ -798,15 +840,19 @@ class TripleStore:
             out = [t for t in out if covers(self._prov.get(t, ()), as_of, include_undated)]
         return out
 
-    def history(self, subject: Optional[str] = None, predicate: Optional[str] = None, obj: Optional[str] = None) -> List[Fact]:
+    def history(self, subject: Optional[str] = None, predicate: Optional[str] = None, obj: Optional[str] = None,
+                inferred: bool = True) -> List[Fact]:
         """Every matching triple with its validity periods, oldest first.
 
         Each Fact lists the distinct (valid_from, valid_to) periods from its
         provenance, with None for open ends. Undated evidence adds no period.
-        Facts with no dated period sort last.
+        Facts with no dated period sort last. inferred=False leaves out
+        inferred triples.
         """
         facts: List[Fact] = []
         for tid in self._candidates(subject, predicate, obj):
+            if not inferred and not self._stated(tid):
+                continue
             periods = sorted(
                 {(r.valid_from, r.valid_to) for r in self._prov.get(tid, ()) if r.valid_from or r.valid_to},
                 key=lambda p: (p[0] or "", p[1] or "9999-12-31"),
@@ -837,6 +883,7 @@ class TripleStore:
         constrained: bool = True,
         on_violation=None,
         learn: bool = False,
+        link=False,
     ) -> int:
         """Extract triples from text with an LLM and store them. Returns how many distinct triples were stored.
 
@@ -868,6 +915,12 @@ class TripleStore:
         suggest_ontology() turns them into suggestions. It needs those two
         kinds to be quarantined, not rejected.
 
+        link: True or a Linker links each new mention to an existing entity
+        when one candidate is clearly best (names, synonyms and, with
+        `embedder`, stored entity vectors). The mention becomes a synonym of
+        that entity. Ambiguous mentions are stored as their own entities and
+        listed by link_reviews(), never merged silently. Default False.
+
         With replace=True (default), re-ingesting a named source first removes
         that source's earlier facts, so edited documents do not leave stale
         facts behind. Facts from other sources, and facts shared with them,
@@ -881,11 +934,14 @@ class TripleStore:
         policy = parse_policy(on_violation)
         if learn and any(policy[k] != "quarantine" for k in ("undeclared_relation", "undeclared_class")):
             raise ValueError("learn=True needs undeclared_relation and undeclared_class to be quarantined")
+        linker = Linker() if link is True else link if isinstance(link, Linker) else None
+        if link is not False and link is not None and linker is None:
+            raise ValueError("link must be True, False or a Linker")
         slicer = None
         if relations_per_chunk is not None:
             slicer = RelationSlicer(self.schema, embedder, relations_per_chunk)
-        elif embedder is not None:
-            raise ValueError("embedder is only used with relations_per_chunk")
+        elif embedder is not None and linker is None:
+            raise ValueError("embedder is only used with relations_per_chunk or link")
         if isinstance(docs, str):
             docs = [(source, docs)]
         elif isinstance(docs, dict):
@@ -897,12 +953,25 @@ class TripleStore:
                     if t["confidence"] >= min_confidence])
             for name, doc in docs
         ]
+        vectors: Dict[str, List[float]] = {}
+        if linker is not None and embedder is not None:
+            # embed every new mention before anything is replaced, so a failed call changes nothing
+            mentions = sorted({t[k] for _, ts in extracted for t in ts for k in ("subject", "object")
+                               if not self._is_entity(self.canonical(t[k]))})
+            if mentions:
+                got = embedder.embed(mentions)
+                if not isinstance(got, list) or len(got) != len(mentions):
+                    raise ValueError(f"embedder returned {len(got) if isinstance(got, list) else 'no'} vectors for {len(mentions)} mentions")
+                vectors = dict(zip(mentions, got))
         stored = set()
         for name, triples in extracted:
             if replace and name:
                 self.remove_source(name)
             for t in triples:
                 chunk_id = f"{name}#{t['chunk_index']}" if name else f"#{t['chunk_index']}"
+                if linker is not None:
+                    for key in ("subject", "object"):
+                        t[key] = self._link_mention(t[key], t[f"{key}_type"], vectors.get(t[key]), linker, name, chunk_id)
                 outcome, tid = self._ingest_one(t, name, chunk_id, policy)
                 if outcome == "rejected":
                     continue
@@ -912,6 +981,103 @@ class TripleStore:
                 if name:
                     self._chunk_source[chunk_id] = name
         return len(stored)
+
+    # -- linking -----------------------------------------------------------
+
+    def _is_entity(self, name: str) -> bool:
+        idx = self._terms.lookup(name)
+        return idx is not None and (idx in self._by_s or idx in self._by_o)
+
+    def add_synonym(self, entity: str, *labels: str) -> None:
+        """Record other names for an entity (like skos:altLabel). They then work everywhere the name does.
+
+        A synonym is a merged alias that never had facts of its own. Raises
+        ValueError if the entity is unknown, a label is already another
+        entity (use merge() for that), or a label is a synonym of another entity.
+        """
+        target = self.canonical(entity)
+        if not self._is_entity(target):
+            raise ValueError(f"'{entity}' is in no fact")
+        for label in labels:
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError("synonyms must be non-empty strings")
+            current = self.canonical(label)
+            if current == target:
+                continue
+            if self._is_entity(current) and current == label:
+                raise ValueError(f"'{label}' is an entity with its own facts: use merge('{label}', '{target}')")
+            if current != label:
+                raise ValueError(f"'{label}' is already a synonym of '{current}'")
+            self._aliases[" ".join(label.split()).casefold()] = (label, target)
+
+    def synonyms(self, entity: str) -> List[str]:
+        """Other names of an entity: its merged aliases and synonyms. Same as aliases()."""
+        return self.aliases(entity)
+
+    def link(self, mention: str, entity_type: Optional[str] = None, embedder=None,
+             linker: Optional[Linker] = None) -> List[LinkCandidate]:
+        """Score the entities `mention` may refer to, best first. Nothing is changed.
+
+        An exact name or synonym scores 1.0 and is the only candidate.
+        entity_type: leave out entities typed differently. embedder: also
+        compare with stored entity vectors (call embed() first).
+        """
+        if not isinstance(mention, str) or not mention.strip():
+            raise ValueError("mention must be a non-empty string")
+        canon = self.canonical(mention)
+        if self._is_entity(canon):
+            how = "exact name" if canon == mention else "synonym"
+            return [LinkCandidate(canon, 1.0, mention, 1.0, None, how)]
+        vector = None
+        if embedder is not None:
+            got = embedder.embed([mention])
+            if not isinstance(got, list) or len(got) != 1:
+                raise ValueError("embedder must return one vector for one text")
+            vector = got[0]
+        return (linker or Linker()).candidates(self, mention, entity_type, vector)
+
+    def _link_mention(self, mention: str, mention_type: Optional[str], vector, linker: Linker,
+                      source: Optional[str], chunk_id: str) -> str:
+        canon = self.canonical(mention)
+        if canon != mention or self._is_entity(canon):
+            return canon
+        candidates = linker.candidates(self, mention, mention_type, vector)
+        chosen = linker.decide(candidates)
+        if chosen is not None:
+            self._aliases[" ".join(mention.split()).casefold()] = (mention, chosen)
+            return chosen
+        if candidates:
+            key = " ".join(mention.split()).casefold()
+            old = self._link_reviews.get(key)
+            chunks = set(old.chunks if old else ()) | {chunk_id}
+            sources = set(old.sources if old else ()) | ({source} if source else set())
+            self._link_reviews[key] = LinkReview(mention, mention_type, tuple(candidates),
+                                                 tuple(sorted(chunks)), tuple(sorted(sources)))
+        return mention
+
+    def link_reviews(self) -> List[LinkReview]:
+        """Mentions ingest could not link with confidence, with their scored candidates.
+
+        A mention already merged or linked since is not listed.
+        """
+        return [r for _, r in sorted(self._link_reviews.items()) if self.canonical(r.mention) == r.mention]
+
+    def review_link(self, mention: str, entity: Optional[str] = None) -> int:
+        """Settle a link review. entity: merge the mention into it. None: keep the mention separate.
+
+        Returns the number of triples that collapsed in the merge (0 when kept).
+        Raises KeyError if the mention has no review.
+        """
+        key = " ".join(mention.split()).casefold()
+        if key not in self._link_reviews:
+            raise KeyError(f"no link review for '{mention}'")
+        collapsed = 0
+        if entity is not None:
+            if not self._is_entity(self.canonical(entity)):
+                raise ValueError(f"'{entity}' is in no fact")
+            collapsed = self.merge(self._link_reviews[key].mention, entity)
+        del self._link_reviews[key]
+        return collapsed
 
     def sources(self) -> List[str]:
         """Names of all sources that have facts in the store."""
@@ -982,6 +1148,7 @@ class TripleStore:
         changed = sum(1 for e in present if self._types.get(e) != types.get(e))
         self.schema = schema
         self._types = types
+        self._data_changed()
         return changed
 
     def load_module(self, module: Module, version=KEEP) -> None:
@@ -1035,17 +1202,103 @@ class TripleStore:
                 f"(pass drop_facts=True to remove them):\n- {shown}{more}"
             )
         if broken:
-            self._rebuild({}, drop_ids={tid for tid, _, _ in broken})
+            self._rebuild({}, drop_ids={tid for tid, _, _ in broken}, reinfer=False)
         present = set(self.entities())
         self._types = {e: t for e, t in types.items() if e in present}
         for entity in [e for e in self._emb if e not in present]:
             del self._emb[entity]
         self.schema = new
+        self._data_changed()
         return ModuleUnload(
             name,
             tuple(t for _, t, _ in broken),
             {e: change for e, change in sorted(retyped.items()) if e in present},
         )
+
+    # -- inference ---------------------------------------------------------
+
+    @property
+    def inference(self) -> str:
+        """The inference mode: "off", "auto" or "manual". See set_inference()."""
+        return self._inference
+
+    @property
+    def inference_stale(self) -> bool:
+        """True in "manual" mode when facts or the schema changed since the last infer()."""
+        return self._inference_stale
+
+    def set_inference(self, mode: str) -> InferenceStats:
+        """Choose when the schema's rules are applied.
+
+        "off" (default): nothing is inferred, and inferred triples are dropped.
+        "auto": inferred triples are computed now and kept up to date. Adding
+            a fact only fires the rules it touches. Removing, merging or
+            retyping recomputes them all.
+        "manual": computed now and on each infer() call only. Changes in
+            between set inference_stale.
+        """
+        if mode not in INFERENCE_MODES:
+            raise ValueError(f"mode must be one of {list(INFERENCE_MODES)}")
+        self._inference = mode
+        if mode == "off":
+            self._clear_inferred()
+            self._inference_stale = False
+            return InferenceStats(0, 0)
+        return self._reinfer()
+
+    def infer(self) -> InferenceStats:
+        """Drop and recompute every inferred triple. Raises ValueError when inference is off."""
+        if self._inference == "off":
+            raise ValueError("inference is off: call set_inference('manual') or set_inference('auto') first")
+        return self._reinfer()
+
+    def drop_inferred(self) -> None:
+        """Remove every inferred triple. In "auto" mode they come back with the next change."""
+        self._clear_inferred()
+
+    def is_inferred(self, subject: str, predicate: str, obj: str) -> bool:
+        """True if the triple is in the store only because a rule inferred it."""
+        ids = list(self._candidates(subject, predicate, obj))
+        return bool(ids) and not self._stated(ids[0])
+
+    def derivations(self, subject: str, predicate: str, obj: str) -> List[Derivation]:
+        """How the triple was inferred: up to 3 (rule, relation, parents), first found first.
+
+        A stated triple can also have derivations, when the rules arrive at it too.
+        """
+        ids = list(self._candidates(subject, predicate, obj))
+        return list(self._derivations.get(ids[0], ())) if ids else []
+
+    def _stated(self, tid: int) -> bool:
+        records = self._prov.get(tid)
+        return not records or any(not r.inferred for r in records)
+
+    def _clear_inferred(self) -> None:
+        if any(r.inferred for records in self._prov.values() for r in records):
+            self._rebuild({}, reinfer=False)
+        self._derivations = {}
+
+    def _run_rules(self, queue: List[int]) -> None:
+        if self.schema is None:
+            return
+        reasoner = Reasoner(self)
+        reasoner.run(list(queue))
+        self._inference_skipped += reasoner.skipped
+
+    def _reinfer(self) -> InferenceStats:
+        self._clear_inferred()
+        self._inference_skipped = 0
+        self._run_rules(list(range(len(self))))
+        self._inference_stale = False
+        return InferenceStats(sum(1 for t in range(len(self)) if not self._stated(t)), self._inference_skipped)
+
+    def _data_changed(self) -> None:
+        """Keep inferred triples in step after facts were removed or rewritten, or the schema changed."""
+        if self._inference == "auto":
+            self._reinfer()
+        elif self._inference == "manual":
+            self._clear_inferred()
+            self._inference_stale = True
 
     def _schema_for(self, action: str) -> Schema:
         if self.schema is None:
@@ -1103,6 +1356,14 @@ class TripleStore:
             del self._types[name]
         for name in [n for n in self._emb if n not in present]:
             del self._emb[name]
+        for key, review in list(self._link_reviews.items()):
+            if source in review.sources:
+                rest = tuple(c for c in review.chunks if not c.startswith(f"{source}#"))
+                if rest:
+                    self._link_reviews[key] = _with(review, chunks=rest,
+                                                    sources=tuple(s for s in review.sources if s != source))
+                else:
+                    del self._link_reviews[key]
         for qid, item in list(self._quarantine.items()):
             kept = tuple(r for r in item.provenance if r.source != source)
             if not kept:
@@ -1353,7 +1614,7 @@ class TripleStore:
 
         moved: List[Quarantined] = []
         while True:
-            report = validate_cardinality(self, as_of, include_undated, relations, limit=10 ** 9)
+            report = validate_cardinality(self, as_of, include_undated, relations, limit=10 ** 9, inferred=False)
             drop: Dict[Triple, str] = {}
             for v in report:
                 if v.kind != "max" or (v.undated and not include_undated):
@@ -1401,6 +1662,7 @@ class TripleStore:
         obj: Optional[str] = None,
         as_of: DateLike = None,
         include_undated: bool = True,
+        inferred: bool = True,
     ) -> Iterator[Triple]:
         """Yield triples matching the given terms. None acts as a wildcard.
 
@@ -1411,6 +1673,8 @@ class TripleStore:
         """
         day = None if as_of is None else parse_as_of(as_of)
         for tid in self._candidates(subject, predicate, obj):
+            if not inferred and not self._stated(tid):
+                continue
             if day is None or covers(self._prov.get(tid, ()), day, include_undated):
                 yield self.get(tid)
 

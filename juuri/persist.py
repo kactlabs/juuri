@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Union
 
 from .provenance import Provenance
+from .infer import MODES as INFERENCE_MODES
+from .link import LinkCandidate, LinkReview
 from .quarantine import KINDS, REPAIRS, Quarantined
 from .schema import Schema, SchemaError
 from .temporal import parse_date
@@ -58,18 +60,20 @@ def dump(store, include_embeddings: bool = True) -> Dict[str, Any]:
     """The store as plain data. Nothing is written."""
     from . import __version__
 
-    n = len(store)
+    # inferred triples and records are never saved: they are rebuilt on load
+    keep = [i for i in range(len(store)) if store._stated(i)]
     return {
         "format": FORMAT,
         "version": VERSION,
         "juuri_version": __version__,
         "schema": None if store.schema is None else store.schema.to_dict(),
         "terms": [store._terms.string(i) for i in range(len(store._terms))],
-        "triples": [[store._s[i], store._p[i], store._o[i]] for i in range(n)],
+        "triples": [[store._s[i], store._p[i], store._o[i]] for i in keep],
         "provenance": [
-            [_pack_record(r) for r in store._prov.get(i, ())]
-            for i in range(n)
+            [_pack_record(r) for r in store._prov.get(i, ()) if not r.inferred]
+            for i in keep
         ],
+        "inference": store._inference,
         "types": dict(store._types),
         "aliases": [list(pair) for pair in sorted(set(store._aliases.values()))],
         "chunks": dict(store._chunks),
@@ -83,6 +87,11 @@ def dump(store, include_embeddings: bool = True) -> Dict[str, Any]:
             for _, q in sorted(store._quarantine.items())
         ],
         "quarantine_next": store._quarantine_next,
+        "link_reviews": [
+            {"mention": r.mention, "mention_type": r.mention_type, "chunks": list(r.chunks), "sources": list(r.sources),
+             "candidates": [[c.entity, c.score, c.label, c.lexical, c.embedding, c.reason] for c in r.candidates]}
+            for _, r in sorted(store._link_reviews.items())
+        ],
     }
 
 
@@ -308,7 +317,50 @@ def restore(cls, data: Any):
     store._summary_emb = summary_embeddings
     if version >= 3:
         store._quarantine, store._quarantine_next = _quarantine(data["quarantine"], data["quarantine_next"], schema, version)
+        store._link_reviews = _link_reviews(data.get("link_reviews", []))
+    mode = data.get("inference", "off")
+    if mode not in INFERENCE_MODES:
+        raise _fail(f"'inference' must be one of {list(INFERENCE_MODES)}, got {mode!r}")
+    if mode != "off":
+        store.set_inference(mode)
     return store
+
+
+def _number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _link_reviews(entries: object) -> Dict[str, LinkReview]:
+    if not isinstance(entries, list):
+        raise _fail("'link_reviews' must be a list")
+    reviews: Dict[str, LinkReview] = {}
+    for i, entry in enumerate(entries):
+        where = f"link_reviews[{i}]"
+        keys = {"mention", "mention_type", "chunks", "sources", "candidates"}
+        if not isinstance(entry, dict) or set(entry) != keys:
+            raise _fail(f"{where} must have exactly the keys {sorted(keys)}")
+        mention = entry["mention"]
+        if not isinstance(mention, str) or not mention.strip():
+            raise _fail(f"{where}: mention must be a non-empty string")
+        if entry["mention_type"] is not None and not isinstance(entry["mention_type"], str):
+            raise _fail(f"{where}: mention_type must be a string or null")
+        for label in ("chunks", "sources"):
+            if not isinstance(entry[label], list) or not all(isinstance(x, str) for x in entry[label]):
+                raise _fail(f"{where}: {label} must be a list of strings")
+        candidates = []
+        for j, c in enumerate(entry["candidates"] if isinstance(entry["candidates"], list) else [None]):
+            ok = (isinstance(c, list) and len(c) == 6 and isinstance(c[0], str) and _number(c[1])
+                  and (c[2] is None or isinstance(c[2], str)) and _number(c[3])
+                  and (c[4] is None or _number(c[4])) and isinstance(c[5], str))
+            if not ok:
+                raise _fail(f"{where}.candidates[{j}] must be [entity, score, label, lexical, embedding, reason]")
+            candidates.append(LinkCandidate(*c))
+        key = " ".join(mention.split()).casefold()
+        if key in reviews:
+            raise _fail(f"{where}: a second review for '{mention}'")
+        reviews[key] = LinkReview(mention, entry["mention_type"], tuple(candidates),
+                                  tuple(entry["chunks"]), tuple(entry["sources"]))
+    return reviews
 
 
 def _quarantine(entries: object, next_id: object, schema, version: int):

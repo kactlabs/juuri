@@ -113,6 +113,7 @@ def validate(
     include_undated: bool = True,
     relations: Optional[Sequence[str]] = None,
     limit: int = 1000,
+    inferred: bool = True,
 ) -> ValidationReport:
     """Check the schema's min/max constraints. See TripleStore.validate()."""
     schema: Optional[Schema] = store.schema
@@ -129,7 +130,7 @@ def validate(
 
     by_subject: Dict[Tuple[str, str], List[Fact]] = {}
     for relation in bounded:
-        for fact in store.history(predicate=relation):
+        for fact in store.history(predicate=relation, inferred=inferred):
             if not fact.periods:
                 if not include_undated:
                     continue
