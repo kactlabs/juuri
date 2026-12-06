@@ -23,6 +23,7 @@ from .infer import MODES as INFERENCE_MODES
 from .infer import Derivation, InferenceStats, Reasoner
 from .learn import CANDIDATE_KINDS, Suggestion
 from .link import LinkCandidate, Linker, LinkReview
+from .membership import Membership
 from .learn import suggest as suggest_ontology
 from .quarantine import INGEST_KINDS, KINDS, REPAIRS, Quarantined, parse_policy
 from .query import QueryResult, parse_query, run_query
@@ -119,6 +120,7 @@ class TripleStore:
         self._quarantine_next = 1
         # normalised mention -> mentions ingest could not link with confidence
         self._link_reviews: Dict[str, LinkReview] = {}
+        self._memberships: Dict[str, List[Membership]] = {}
         self._inference = inference
         self._derivations: Dict[int, List[Derivation]] = {}
         self._inference_stale = False
@@ -419,6 +421,10 @@ class TripleStore:
             self._types[new] = t_old
         self._types.pop(old, None)
         self._emb.pop(old, None)
+        moved = self._memberships.pop(old, [])
+        if moved:
+            target = self._memberships.setdefault(new, [])
+            target.extend(m for m in moved if m not in target)
         before = len(self)
         self._rebuild({old: new})
         return before - len(self)
@@ -847,7 +853,7 @@ class TripleStore:
             wanted = set(classes)
             if subclasses:
                 wanted = set().union(*(self.schema.descendants(c) for c in classes))
-            pool = {e: v for e, v in self._emb.items() if self._types.get(e) in wanted}
+            pool = {e: v for e, v in self._emb.items() if self._member_of(e, wanted, day)}
         qvec = embedder.embed([query])[0]
         seed_list = [s for s in top_seeds(qvec, pool, seeds) if s[1] >= min_score] if pool else []
         allowed = None if expand is None else set(expand)
@@ -908,14 +914,121 @@ class TripleStore:
             weight *= 1.0 if best is None else float(best)
         return weight
 
-    def instances(self, cls: str, subclasses: bool = True) -> List[str]:
-        """Entities of class `cls`, and of its subclasses unless subclasses=False. Sorted by name."""
+    def instances(self, cls: str, subclasses: bool = True, as_of: DateLike = None) -> List[str]:
+        """Entities of class `cls`, and of its subclasses unless subclasses=False. Sorted by name.
+
+        An entity counts if its type fits, or a membership (add_membership)
+        fits on `as_of`. Without as_of, a membership at any time counts.
+        """
         schema = self._schema_for("instances")
         wanted = schema.descendants(cls) if subclasses else ({cls} if cls in schema.classes else None)
         if wanted is None:
             raise SchemaError(f"undeclared class '{cls}'")
+        day = None if as_of is None else parse_as_of(as_of)
         present = set(self.entities())
-        return sorted(e for e, t in self._types.items() if t in wanted and e in present)
+        return sorted(e for e in self._types if e in present and self._member_of(e, wanted, day))
+
+    # -- temporal class membership -------------------------------------------
+
+    def _member_of(self, entity: str, wanted: set, day: Optional[str]) -> bool:
+        if self._types.get(entity) in wanted:
+            return True
+        return any(m.cls in wanted and m.holds(day) for m in self._memberships.get(entity, ()))
+
+    def add_membership(self, entity: str, cls: str, valid_from: DateLike = None, valid_to: DateLike = None,
+                       source: Optional[str] = None) -> Membership:
+        """Record that `entity` belonged to `cls` for a period, e.g. a Player who was a Captain.
+
+        cls must be a subclass of the entity's type, which does not change:
+        the schema still checks facts against the type. Dates work as in
+        add(). An identical membership is not stored twice.
+        """
+        schema = self._schema_for("add_membership")
+        name = self.canonical(entity)
+        base = self._types.get(name)
+        if base is None:
+            raise ValueError(f"'{entity}' is in no fact")
+        if cls not in schema.classes:
+            raise SchemaError(f"undeclared class '{cls}'")
+        if cls == base or not schema.is_a(cls, base):
+            raise SchemaError(f"'{cls}' must be a subclass of '{name}''s type '{base}'")
+        start, end = parse_date(valid_from), parse_date(valid_to, end=True)
+        if start and end and start > end:
+            raise ValueError(f"valid_from {start} is after valid_to {end}")
+        if source is not None and (not isinstance(source, str) or not source):
+            raise ValueError("source must be a non-empty string or None")
+        item = Membership(cls, start, end, source)
+        items = self._memberships.setdefault(name, [])
+        if item not in items:
+            items.append(item)
+        return item
+
+    def memberships(self, entity: str) -> List[Membership]:
+        """The entity's memberships, oldest first."""
+        items = self._memberships.get(self.canonical(entity), [])
+        return sorted(items, key=lambda m: (m.valid_from or "", m.valid_to or "9999-12-31", m.cls))
+
+    def remove_membership(self, entity: str, membership: Membership) -> None:
+        """Delete one membership. Raises KeyError if the entity does not have it."""
+        items = self._memberships.get(self.canonical(entity), [])
+        if membership not in items:
+            raise KeyError(f"'{entity}' has no membership {membership}")
+        items.remove(membership)
+
+    def classes_of(self, entity: str, as_of: DateLike = None) -> List[str]:
+        """Every class the entity belongs to: its type, its memberships on `as_of`, and their ancestors.
+
+        Without as_of, memberships at any time count.
+        """
+        schema = self._schema_for("classes_of")
+        name = self.canonical(entity)
+        day = None if as_of is None else parse_as_of(as_of)
+        start = [self._types[name]] if name in self._types else []
+        start += [m.cls for m in self._memberships.get(name, ()) if m.holds(day)]
+        found = set()
+        for cls in start:
+            while cls is not None and cls not in found:
+                found.add(cls)
+                cls = schema.subclasses.get(cls)
+        return sorted(found)
+
+    def is_member(self, entity: str, cls: str, as_of: DateLike = None) -> bool:
+        """True if the entity belongs to `cls` (or a subclass of it) on `as_of`, by type or membership."""
+        schema = self._schema_for("is_member")
+        day = None if as_of is None else parse_as_of(as_of)
+        return self._member_of(self.canonical(entity), schema.descendants(cls), day)
+
+    def _prune_memberships(self) -> None:
+        """Drop memberships of entities that no longer have a type."""
+        for name in [n for n in self._memberships if n not in self._types or not self._memberships[n]]:
+            del self._memberships[name]
+
+    def end_fact(self, subject: str, predicate: str, obj: str, valid_to: DateLike, source: Optional[str] = None) -> int:
+        """Set the end of a fact's open periods, e.g. a conflict's suggested_end. Returns the records changed.
+
+        Every record of the triple with no valid_to (and a valid_from on or
+        before the new end) gets valid_to and repair="ended". source: only
+        that source's records. Raises ValueError if no record is open.
+        """
+        end = parse_date(valid_to, end=True)
+        if end is None:
+            raise ValueError("valid_to is required")
+        ids = list(self._candidates(subject, predicate, obj))
+        if not ids or not self._stated(ids[0]):
+            raise KeyError(f"{(subject, predicate, obj)} is not a stated fact")
+        records = self._prov[ids[0]]
+        changed = 0
+        for i, r in enumerate(records):
+            if r.inferred or r.valid_to is not None or (source is not None and r.source != source):
+                continue
+            if r.valid_from is not None and r.valid_from > end:
+                continue
+            records[i] = _with(r, valid_to=end, repair="ended")
+            changed += 1
+        if not changed:
+            raise ValueError(f"{(subject, predicate, obj)} has no open period that starts on or before {end}")
+        self._data_changed()
+        return changed
 
     def _touching(self, entity: str, direction: str, as_of: Optional[str] = None, include_undated: bool = True) -> List[int]:
         term = self._terms.lookup(entity)
@@ -1224,6 +1337,18 @@ class TripleStore:
         bad = sorted({t for t in types.values() if t not in schema.classes})
         if bad:
             raise SchemaError(f"classes not in the new schema: {bad}")
+        memberships: Dict[str, List[Membership]] = {}
+        broken_members = []
+        for entity, items in self._memberships.items():
+            for m in items:
+                moved = _with(m, cls=classes.get(m.cls, m.cls))
+                base = types.get(entity)
+                if base is None or moved.cls not in schema.classes or moved.cls == base or not schema.is_a(moved.cls, base):
+                    broken_members.append(f"'{entity}' as {moved.cls} (type {base})")
+                memberships.setdefault(entity, []).append(moved)
+        if broken_members:
+            raise SchemaError("memberships no longer fit, nothing changed: " + ", ".join(broken_members[:10])
+                              + ". Remove them with remove_membership() first.")
         failures = []
         for tid in range(len(self)):
             s, p, o = self.get(tid)
@@ -1238,6 +1363,7 @@ class TripleStore:
         changed = sum(1 for e in present if self._types.get(e) != types.get(e))
         self.schema = schema
         self._types = types
+        self._memberships = memberships
         self._data_changed()
         return changed
 
@@ -1297,6 +1423,19 @@ class TripleStore:
         self._types = {e: t for e, t in types.items() if e in present}
         for entity in [e for e in self._emb if e not in present]:
             del self._emb[entity]
+        for entity, items in self._memberships.items():
+            kept = []
+            for m in items:
+                cls: Optional[str] = m.cls
+                while cls is not None and cls not in new.classes:
+                    cls = schema.subclasses.get(cls)  # like entity types, move up to a class that stays
+                base = self._types.get(entity)
+                if cls is not None and base is not None and cls != base and new.is_a(cls, base):
+                    candidate = _with(m, cls=cls)
+                    if candidate not in kept:
+                        kept.append(candidate)
+            items[:] = kept
+        self._prune_memberships()
         self.schema = new
         self._data_changed()
         return ModuleUnload(
@@ -1446,6 +1585,9 @@ class TripleStore:
             del self._types[name]
         for name in [n for n in self._emb if n not in present]:
             del self._emb[name]
+        for name, items in self._memberships.items():
+            items[:] = [m for m in items if m.source != source]
+        self._prune_memberships()
         for key, review in list(self._link_reviews.items()):
             if source in review.sources:
                 rest = tuple(c for c in review.chunks if not c.startswith(f"{source}#"))
@@ -1723,6 +1865,7 @@ class TripleStore:
             self._rebuild({}, drop_ids=ids)
             present = set(self.entities())
             self._types = {e: t for e, t in self._types.items() if e in present}
+            self._prune_memberships()
             for entity in [e for e in self._emb if e not in present]:
                 del self._emb[entity]
 

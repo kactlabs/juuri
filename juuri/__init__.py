@@ -11,6 +11,7 @@ from .provenance import Provenance
 from .infer import Derivation, InferenceStats
 from .learn import Suggestion
 from .link import LinkCandidate, Linker, LinkReview
+from .membership import Membership
 from .quarantine import Quarantined
 from .query import QueryError, QueryResult, Row
 from .resolve import MergeCandidate
@@ -24,6 +25,6 @@ from .verify import Claim, Verification
 __version__ = "0.4.0"
 
 __all__ = [
-    "CORE", "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "Derivation", "EvalCase", "Evaluation", "Explanation", "ExtractionError", "Fact", "Hit", "Hits", "InferenceStats", "LLMError", "LinkCandidate", "LinkReview", "Linker", "MergeCandidate", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM",
+    "CORE", "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "Derivation", "EvalCase", "Evaluation", "Explanation", "ExtractionError", "Fact", "Hit", "Hits", "InferenceStats", "LLMError", "LinkCandidate", "LinkReview", "Linker", "Membership", "MergeCandidate", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM",
     "OntologyError", "OntologyImport",     "OntologyError", "OntologyImport", "PersistenceError", "Provenance", "Quarantined", "QueryError", "QueryResult", "Row", "Schema", "SchemaError", "Suggestion", "Summary", "TripleStore", "ValidationReport", "Verification", "Violation", "import_turtle",
 ]

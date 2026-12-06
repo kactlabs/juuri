@@ -9,9 +9,10 @@ Query format (a JSON object):
   {"op": "paths", "source": "A", "target": "D", "predicates": ["CAUSED_BY"], "max_hops": 4, "direction": "out"}
   {"op": "instances", "class": "Team", "limit": 50}
 
-A term starting with "?" in a match pattern is a variable. "as_of" is optional on every op except instances.
+A term starting with "?" in a match pattern is a variable. "as_of" is optional on every op.
 A match may add "types": {"?p": "Person"}, so ?p only binds to entities of that class. A class
 always includes its subclasses unless "subclasses": false. instances lists a class's entities.
+Both also count temporal memberships (TripleStore.add_membership) that hold on "as_of".
 """
 
 import json
@@ -37,7 +38,7 @@ _VAR = re.compile(r"^\?[A-Za-z_]\w*$")
 _DIRECTIONS = ("out", "in", "both")
 _KEYS = {
     "match": {"op", "patterns", "as_of", "limit", "types", "subclasses"},
-    "instances": {"op", "class", "subclasses", "limit"},
+    "instances": {"op", "class", "subclasses", "limit", "as_of"},
     "root_cause": {"op", "entity", "relation", "max_hops", "as_of"},
     "blast_radius": {"op", "entity", "relation", "max_hops", "as_of"},
     "paths": {"op", "source", "target", "predicates", "max_hops", "direction", "as_of"},
@@ -295,7 +296,7 @@ def run_query(store, spec: Any) -> QueryResult:
     if op == "match":
         _run_match(store, query, result)
     elif op == "instances":
-        entities = store.instances(query["class"], query["subclasses"])
+        entities = store.instances(query["class"], query["subclasses"], as_of)
         result.truncated = len(entities) > query["limit"]
         result.rows = [Row({"?entity": e}, (), ()) for e in entities[: query["limit"]]]
     elif op in ("root_cause", "blast_radius"):
@@ -330,7 +331,7 @@ def _run_match(store, query: Dict[str, Any], result: QueryResult) -> None:
         allowed[var] = schema.descendants(cls) if query["subclasses"] else {cls}
 
     def fits(var: str, entity: str) -> bool:
-        return var not in allowed or store.type_of(entity) in allowed[var]
+        return var not in allowed or store._member_of(entity, allowed[var], as_of)
 
     rows: List[Tuple[Dict[str, str], Tuple[Triple, ...]]] = [({}, ())]
     bound: set = set()

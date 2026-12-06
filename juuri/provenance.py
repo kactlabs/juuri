@@ -22,8 +22,9 @@ class Provenance:
     repair: None if the evidence fit the ontology as extracted. Otherwise how
         it got into the graph: "swap" (subject and object were reversed),
         "keep_type" (the entity's known type replaced the extracted one),
-        "review" (released from quarantine by hand) or "retry" (released by
-        retry_quarantine() after the schema changed).
+        "review" (released from quarantine by hand), "retry" (released by
+        retry_quarantine() after the schema changed) or "ended" (end_fact()
+        set the end of a period the evidence left open).
     inferred: True for a record made by rule inference (TripleStore.infer()).
         Such a record has no source, is never saved, and disappears when the
         inferred triples are rebuilt. See TripleStore.derivations().

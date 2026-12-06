@@ -234,7 +234,25 @@ hits = store.retrieve("Who did Dhoni captain?", embedder, as_of="2016-06-01")
 - `as_of` must be a full date. A fact with dated evidence is valid if one of its periods contains the day. A fact with no dated evidence is kept unless you pass `include_undated=False`.
 - `as_of` works in `find`, `retrieve`, `paths`, `root_cause`, `blast_radius`, `communities`, `conflicts`, `query` and both exports.
 - `to_context()` prints the periods, for example `(valid 2008-01-01 to 2015-12-31)`.
-- This stores periods only. A newer fact does not close an earlier period automatically.
+- This stores periods only. A newer fact does not close an earlier period automatically. `conflicts()` points out the likely cases (see Conflicts), and `end_fact()` closes one when you confirm it.
+
+**Class membership over time**
+
+```python
+store.add_membership("Kohli", "Captain", valid_from="2013", valid_to="2021")   # Captain is a subclass of Player
+store.classes_of("Kohli", as_of="2015-06-01")      # ['Captain', 'Person', 'Player']
+store.is_member("Kohli", "Captain", as_of="2022-01-01")                        # False
+store.instances("Captain", as_of="2015-06-01")     # ['Kohli']
+store.query({"op": "match", "patterns": [{"subject": "?p", "predicate": "PLAYED_FOR", "object": "?t"}],
+             "types": {"?p": "Captain"}, "as_of": "2015-06-01"})
+```
+
+An entity's type (`type_of`) does not change over time, and it is still what the schema checks facts against. A membership adds a narrower class, a subclass of that type, for a period. Dates work as in `add()`. `classes_of`, `is_member`, `instances`, query `"types"`, the `instances` query op and `retrieve(classes=...)` count a membership when it holds on their `as_of` day. Without `as_of`, a membership at any time counts. `memberships(entity)` lists them, and `remove_membership(entity, m)` deletes one.
+
+- Memberships with a `source` are removed with `remove_source`. `merge` moves them to the kept entity.
+- Class migrations rename them. A migration they would no longer fit raises `SchemaError`, and nothing changes.
+- `unload_module` moves a membership up to the nearest class that remains, and drops it when that is the entity's type itself.
+- `save`/`load` keep them. The Turtle export does not include them.
 
 **Communities and broad questions**
 
@@ -339,7 +357,9 @@ for conflict in store.conflicts():     # also: as_of, include_undated, relations
     print(conflict.to_context())
 ```
 
-Two facts conflict only if their validity periods overlap, so captaining one team until 2015 and another from 2016 is fine. If either fact has no dated evidence, the conflict is reported with `undated=True`, meaning the facts may not overlap. Each side carries its provenance, and `conflict.cross_source` is true when the two sides share no source. juuri reports conflicts but does not decide which side is right. Entity names are compared as stored, so merge variants such as `Chennai` and `Chennai, India` first.
+Two facts conflict only if their validity periods overlap, so captaining one team until 2015 and another from 2016 is fine. If either fact has no dated evidence, the conflict is reported with `undated=True`, meaning the facts may not overlap. Each side carries its provenance, and `conflict.cross_source` is true when the two sides share no source. juuri reports conflicts but does not decide which side is right.
+
+A common false conflict is a fact whose end the text never gave: "captained CSK from 2008" and "captained RPS 2016 to 2017". When the overlap only exists because one fact is open-ended and the other starts later, the conflict has `succession=True`, `ends` (the open fact) and `suggested_end` (the day before the later one starts). It prints `(probably a succession: ...)`. Nothing is changed automatically. `store.end_fact(*c.ends, c.suggested_end)` closes the open period. It sets `valid_to` on the fact's open records and marks them `repair="ended"`. Entity names are compared as stored, so merge variants such as `Chennai` and `Chennai, India` first.
 
 **Cardinality**
 

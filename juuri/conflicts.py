@@ -5,6 +5,7 @@ CSK until 2015" and "captained Pune from 2016" do not conflict.
 """
 
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from itertools import combinations
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -29,6 +30,11 @@ class Conflict:
         None for an open end. None when undated is True.
     undated: at least one fact has no dated evidence, so overlap cannot be
         ruled out. This is a possible conflict, not a proven one.
+    succession: the overlap only exists because one fact has no end date
+        and the other starts later, so the later one probably replaced it.
+        ends is that open fact, and suggested_end the day before the later
+        one starts. Close it with TripleStore.end_fact(*ends, suggested_end)
+        if that is right. Nothing is changed automatically.
     """
 
     kind: str
@@ -37,6 +43,9 @@ class Conflict:
     reason: str
     overlap: Optional[Period] = None
     undated: bool = False
+    succession: bool = False
+    ends: Optional[Tuple[str, str, str]] = None
+    suggested_end: Optional[str] = None
 
     @property
     def a_sources(self) -> Tuple[str, ...]:
@@ -62,6 +71,8 @@ class Conflict:
         elif self.overlap is not None:
             start, end = self.overlap
             lines.append(f"(both hold {start or 'from the start'} to {end or 'now'})")
+        if self.succession:
+            lines.append(f"(probably a succession: '{' '.join(self.ends)}' has no end date, it may have ended on {self.suggested_end})")
         return "\n".join(lines)
 
 
@@ -108,6 +119,20 @@ def _overlap(pa: Sequence[Period], pb: Sequence[Period]) -> Optional[Period]:
                 if best is None or (found[0] or "") < (best[0] or ""):
                     best = found
     return best
+
+
+def _succession(x: Fact, px: Sequence[Period], y: Fact, py: Sequence[Period]) -> Optional[Tuple[Fact, str]]:
+    """If x is open-ended and y starts after x starts, return (x, the day before y starts)."""
+    for open_from, open_to in px:
+        if open_to is not None:
+            continue
+        starts = [p[0] for p in py if p[0] is not None]
+        if not starts:
+            continue
+        later = min(starts)
+        if (open_from or "") < later:
+            return x, (date.fromisoformat(later) - timedelta(days=1)).isoformat()
+    return None
 
 
 def find_conflicts(
@@ -185,7 +210,12 @@ def find_conflicts(
             overlap = _overlap(pa, pb)
             if overlap is None:
                 continue
-            conflict = Conflict(kind, a, b, reason, overlap=overlap)
+            hint = _succession(a, pa, b, pb) or _succession(b, pb, a, pa)
+            if hint is not None:
+                conflict = Conflict(kind, a, b, reason, overlap=overlap, succession=True,
+                                    ends=hint[0].triple, suggested_end=hint[1])
+            else:
+                conflict = Conflict(kind, a, b, reason, overlap=overlap)
         else:
             conflict = Conflict(kind, a, b, reason, undated=True)
         if cross_source_only and not conflict.cross_source:

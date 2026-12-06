@@ -48,6 +48,11 @@ Phase 2: the ontology layer (see `juuri-phase2-ontology.md`).
 - `TripleStore.instances()`, `Schema.descendants()` and `Schema.sub_relations()`.
 - Explanations: `TripleStore.explain()` returns an `Explanation` tree from a triple down to stated facts and their sources, optionally on an `as_of` day.
 - `verify` explains every supported claim: `Claim.explanation`, `Claim.to_context()` and `Verification.to_context()` cite the inference chain. `Hits.as_of` records the retrieval day.
+- Temporal class membership:
+  - `add_membership()`, `memberships()`, `remove_membership()`, `classes_of()` and `is_member()`. Adds `Membership`.
+  - `instances()`, query `"types"`, the `instances` op (which now accepts `as_of`) and `retrieve(classes=...)` count memberships on the `as_of` day.
+- Succession hints on conflicts: `Conflict.succession`, `ends` and `suggested_end`.
+- `TripleStore.end_fact()` closes an open period, recorded as `repair="ended"`.
 - Structured queries: `"types"` and `"subclasses"` on `match`, and a new `instances` op. Both are described in the `ask()` prompt, which now also lists the class hierarchy.
 
 ### Changed

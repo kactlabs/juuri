@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Union
 from .provenance import Provenance
 from .infer import MODES as INFERENCE_MODES
 from .link import LinkCandidate, LinkReview
+from .membership import Membership
 from .quarantine import KINDS, REPAIRS, Quarantined
 from .schema import Schema, SchemaError
 from .temporal import parse_date
@@ -74,6 +75,10 @@ def dump(store, include_embeddings: bool = True) -> Dict[str, Any]:
             for i in keep
         ],
         "inference": store._inference,
+        "memberships": {
+            e: [[m.cls, m.valid_from, m.valid_to, m.source] for m in store.memberships(e)]
+            for e in sorted(store._memberships) if store._memberships[e]
+        },
         "types": dict(store._types),
         "aliases": [list(pair) for pair in sorted(set(store._aliases.values()))],
         "chunks": dict(store._chunks),
@@ -318,12 +323,47 @@ def restore(cls, data: Any):
     if version >= 3:
         store._quarantine, store._quarantine_next = _quarantine(data["quarantine"], data["quarantine_next"], schema, version)
         store._link_reviews = _link_reviews(data.get("link_reviews", []))
+    store._memberships = _memberships(data.get("memberships", {}), store, schema)
     mode = data.get("inference", "off")
     if mode not in INFERENCE_MODES:
         raise _fail(f"'inference' must be one of {list(INFERENCE_MODES)}, got {mode!r}")
     if mode != "off":
         store.set_inference(mode)
     return store
+
+
+def _memberships(entries: object, store, schema) -> Dict[str, List[Membership]]:
+    if not isinstance(entries, dict):
+        raise _fail("'memberships' must map entities to lists")
+    if entries and schema is None:
+        raise _fail("file has memberships but no schema")
+    out: Dict[str, List[Membership]] = {}
+    for entity, items in entries.items():
+        base = store._types.get(entity)
+        if base is None:
+            raise _fail(f"memberships name '{entity}', which has no type")
+        if not isinstance(items, list):
+            raise _fail(f"memberships['{entity}'] must be a list")
+        for j, item in enumerate(items):
+            where = f"memberships['{entity}'][{j}]"
+            if not isinstance(item, list) or len(item) != 4:
+                raise _fail(f"{where} must be [class, valid_from, valid_to, source]")
+            cls, start, end, source = item
+            if not isinstance(cls, str) or cls not in schema.classes or cls == base or not schema.is_a(cls, base):
+                raise _fail(f"{where}: {cls!r} is not a subclass of the entity's type '{base}'")
+            for label, value in (("valid_from", start), ("valid_to", end)):
+                try:
+                    ok = value is None or (isinstance(value, str) and parse_date(value) == value)
+                except ValueError:
+                    ok = False
+                if not ok:
+                    raise _fail(f"{where}: {label} must be a YYYY-MM-DD date or null")
+            if start and end and start > end:
+                raise _fail(f"{where}: valid_from is after valid_to")
+            if source is not None and (not isinstance(source, str) or not source):
+                raise _fail(f"{where}: source must be a non-empty string or null")
+            out.setdefault(entity, []).append(Membership(cls, start, end, source))
+    return out
 
 
 def _number(value: object) -> bool:

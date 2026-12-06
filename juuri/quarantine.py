@@ -28,7 +28,7 @@ ACTIONS = ("quarantine", "reject", "swap", "keep_type")
 _REPAIRS = {"domain": "swap", "range": "swap", "type_conflict": "keep_type", "disjoint": "keep_type"}
 
 # How a stored fact got past a violation, recorded on its Provenance.
-REPAIRS = ("swap", "keep_type", "review", "retry")
+REPAIRS = ("swap", "keep_type", "review", "retry", "ended")  # "ended": end_fact() closed an open period
 
 
 @dataclass(frozen=True)
