@@ -42,6 +42,7 @@ class Hits:
     seeds: List[Tuple[str, float]]
     hits: List[Hit] = field(default_factory=list)
     chunks: Dict[str, str] = field(default_factory=dict)
+    as_of: Optional[str] = None  # the day retrieve() was limited to, used by verify() explanations
 
     def __iter__(self):
         return iter(self.hits)

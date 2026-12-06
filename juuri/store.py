@@ -12,6 +12,8 @@ from .community import Community, Summary, louvain, parse_summary, split_compone
 from .community import build_prompt as community_prompt
 from .conflicts import ConflictReport, find_conflicts
 from .evaluate import Evaluation, evaluate_retrieval, tune_retrieval
+from .explain import Explanation
+from .explain import explain as explain_triple
 from .export import to_networkx as export_networkx
 from .export import to_turtle as export_turtle
 from .paths import Chain
@@ -333,10 +335,33 @@ class TripleStore:
         backs it (directly or by a symmetric, inverse or implies rule),
         unsupported if it uses a declared relation but nothing backs it,
         and unchecked if it uses an undeclared relation.
+        Each supported claim carries an Explanation: the rule that matched
+        it, and for an inferred hit the chain down to stated facts, on the
+        hits' as_of day. Claim.provenance then holds those stated facts'
+        evidence. A hit that is no longer in the store gets no explanation.
         """
         if self.schema is None:
             raise SchemaError("verify requires a schema")
-        return verify_answer(answer, hits, llm, self.schema, canon=self.canonical)
+
+        def explain_hit(triple: Triple) -> Optional[Explanation]:
+            ids = list(self._candidates(*triple))
+            if not ids or (hits.as_of is not None and not covers(self._prov.get(ids[0], ()), hits.as_of)):
+                return None  # the store changed since retrieve()
+            return self.explain(*triple, as_of=hits.as_of)
+
+        return verify_answer(answer, hits, llm, self.schema, canon=self.canonical, explain=explain_hit)
+
+    def explain(self, subject: str, predicate: str, obj: str, as_of: DateLike = None, max_depth: int = 50) -> Explanation:
+        """Why a triple is in the graph: a tree from the triple down to stated facts.
+
+        A stated triple is its own explanation, with its provenance. An
+        inferred one names the rule that produced it and explains each parent
+        the same way. With as_of, only derivations whose parents all hold on
+        that day are used. Raises KeyError if the triple is not in the store,
+        and ValueError if it does not hold on as_of.
+        """
+        day = None if as_of is None else parse_as_of(as_of)
+        return explain_triple(self, (self.canonical(subject), predicate, self.canonical(obj)), day, max_depth)
 
     def _insert(self, subject: str, predicate: str, obj: str) -> int:
         """Add the triple's columns and index entries, or return the existing ID."""
@@ -864,7 +889,7 @@ class TripleStore:
             for p in h.provenance
             if p.chunk_id in self._chunks
         }
-        return Hits(query=query, seeds=seed_list, hits=hits, chunks=chunks)
+        return Hits(query=query, seeds=seed_list, hits=hits, chunks=chunks, as_of=day)
 
     def _priority(self, tid: int, weights: Optional[Mapping[str, float]], class_weights: Optional[Mapping[str, float]]) -> float:
         """A hit's priority: predicate weight times the best class weight of its two ends."""

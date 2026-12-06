@@ -1,6 +1,7 @@
 from .community import Community, Summary
 from .conflicts import Conflict, ConflictReport
 from .evaluate import CaseResult, EvalCase, Evaluation
+from .explain import Explanation
 from .extract import ExtractionError
 from .llm import LLMError, OllamaEmbedder, OllamaLLM
 from .ontology import OntologyError, OntologyImport, import_turtle
@@ -23,6 +24,6 @@ from .verify import Claim, Verification
 __version__ = "0.4.0"
 
 __all__ = [
-    "CORE", "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "Derivation", "EvalCase", "Evaluation", "ExtractionError", "Fact", "Hit", "Hits", "InferenceStats", "LLMError", "LinkCandidate", "LinkReview", "Linker", "MergeCandidate", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM",
+    "CORE", "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "Derivation", "EvalCase", "Evaluation", "Explanation", "ExtractionError", "Fact", "Hit", "Hits", "InferenceStats", "LLMError", "LinkCandidate", "LinkReview", "Linker", "MergeCandidate", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM",
     "OntologyError", "OntologyImport",     "OntologyError", "OntologyImport", "PersistenceError", "Provenance", "Quarantined", "QueryError", "QueryResult", "Row", "Schema", "SchemaError", "Suggestion", "Summary", "TripleStore", "ValidationReport", "Verification", "Violation", "import_turtle",
 ]

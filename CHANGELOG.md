@@ -46,6 +46,8 @@ Phase 2: the ontology layer (see `juuri-phase2-ontology.md`).
   - `weights` and `class_weights` order hits by priority for the token budget. Adds `Hit.priority`.
   - `subclasses=False` turns off the widening.
 - `TripleStore.instances()`, `Schema.descendants()` and `Schema.sub_relations()`.
+- Explanations: `TripleStore.explain()` returns an `Explanation` tree from a triple down to stated facts and their sources, optionally on an `as_of` day.
+- `verify` explains every supported claim: `Claim.explanation`, `Claim.to_context()` and `Verification.to_context()` cite the inference chain. `Hits.as_of` records the retrieval day.
 - Structured queries: `"types"` and `"subclasses"` on `match`, and a new `instances` op. Both are described in the `ask()` prompt, which now also lists the class hierarchy.
 
 ### Changed
@@ -56,6 +58,7 @@ Phase 2: the ontology layer (see `juuri-phase2-ontology.md`).
 - `rename_class()`, `merge_classes()` and `split_class()` refuse a schema built from modules. Edit the module, or call `flatten()` first.
 - `retry_quarantine()` relabels entries that still fail with their current problem.
 - Citations show `[inferred]` for inferred facts.
+- `Claim.provenance` for a claim backed by an inferred fact holds the evidence of the stated facts behind it, not the inferred records.
 - `retrieve(expand=[...])` also follows the relations that imply a listed relation. Pass `subclasses=False` for the old exact behaviour.
 
 ### Fixed

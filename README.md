@@ -171,6 +171,17 @@ v.score                               # share of supported claims, or None if no
 v.supported, v.unsupported, v.unchecked
 ```
 
+```python
+print(v.to_context())
+# SUPPORTED: Dhoni LED CSK
+#   - Dhoni LED CSK [inferred: CAPTAINED implies LED]
+#     - Dhoni CAPTAINED CSK (valid 2008-01-01 to 2015-12-31) [ipl.txt#4]
+# UNSUPPORTED: Ranchi NEAR Asia
+v.claims[0].explanation                 # the chain as an Explanation tree
+```
+
+Each supported claim has an `explanation`, the chain from the claim down to stated facts. It includes the rule that matched the claim to a hit (when the match was not exact), then how that hit was inferred (see Inference), on the hits' `as_of` day. `claim.provenance` then holds the evidence of the stated facts at the bottom of the chain, so an inferred hit is cited by real sources. A hit that is no longer in the store (it changed after `retrieve`) gets no explanation, and keeps its own provenance.
+
 The LLM lists the answer's claims and each one is matched against the retrieved facts, using the schema's `symmetric`, `inverse` and `implies` rules. `unchecked` means the claim uses a relation the schema does not declare. Invalid LLM output raises `jr.ExtractionError`. A true claim that retrieval did not return counts as unsupported.
 
 **Entity resolution**
@@ -286,6 +297,14 @@ store.derivations("Ranchi", "PART_OF", "India")
 # [Derivation(rule='transitive', relation='PART_OF', parents=(('Ranchi', 'PART_OF', 'Jharkhand'), ('Jharkhand', 'PART_OF', 'India')))]
 list(store.find(inferred=False))               # stated facts only
 
+print(store.explain("Asia", "HAS_PART", "Ranchi").to_context())
+# - Asia HAS_PART Ranchi [inferred: HAS_PART is the inverse of PART_OF]
+#   - Ranchi PART_OF Asia [inferred: PART_OF is transitive]
+#     - Ranchi PART_OF India [inferred: PART_OF is transitive]
+#       - Ranchi PART_OF Jharkhand [geo.txt#0]
+#       - Jharkhand PART_OF India (valid from 2000-01-01) [geo.txt#1]
+#     - India PART_OF Asia [atlas.csv]
+
 store.set_inference("manual"); store.ingest(docs, llm); store.infer()   # bulk load, then one pass
 store.set_inference("off")                     # drops every inferred triple
 ```
@@ -302,6 +321,7 @@ Inferred triples are kept apart from stated ones. Their provenance records have 
 
 - **Dates.** An inferred triple holds while its parents hold. `implies`, `inverse` and `symmetric` copy the parent's periods. A `transitive` step keeps only the overlap of both parents' periods, and nothing is inferred if they never overlap. A parent without dates counts as always valid. `find(as_of=...)` and `history()` use these periods.
 - **Schema.** An inference that breaks a relation's domain or range is skipped and counted in `InferenceStats.skipped`. An example is a `symmetric` rule on a relation whose domain and range differ. A `transitive` cycle does not produce `A PART_OF A`.
+- **Explanations.** `explain(s, p, o, as_of=None)` returns an `Explanation` tree. A stated fact is a leaf with its provenance. An inferred one names its rule and explains each parent the same way. `facts()` lists the stated facts it rests on, `evidence()` their records, and `depth` the number of inferred steps. The first derivation stored for a triple always comes from parents that existed before it, so the chain always reaches stated facts. With `as_of`, only derivations whose parents all hold on that day are used. A triple that does not hold then raises `ValueError`, and an unknown one raises `KeyError`.
 - **Who sees them.** `find`, `history`, `retrieve`, `query`/`ask`, `verify`, `conflicts` and `validate` include inferred triples. Pass `inferred=False` to `find`, `history` or `validate` to leave them out. Traversals (`paths`, `root_cause`, `blast_radius`) and `communities` follow stated facts only, because inferred edges are shortcuts along the same chains. The exports leave them out unless `include_inferred=True`. `enforce_cardinality` only moves stated facts.
 
 **Conflicts**
