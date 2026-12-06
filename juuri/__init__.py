@@ -17,7 +17,9 @@ from .query import QueryError, QueryResult, Row
 from .resolve import MergeCandidate
 from .retrieve import Fact, Hit, Hits
 from .core import CORE
-from .schema import Module, Schema, SchemaError
+from .declare import Class, Ontology, Relation, SchemaBuilder
+from .schema import (DisjointClassError, DomainError, MissingTypeError, Module, RangeError, Schema, SchemaError,
+                     SchemaViolation, TypeConflictError, UndeclaredClassError, UndeclaredRelationError)
 from .store import ModuleUnload, TripleStore
 from .validate import ValidationReport, Violation
 from .verify import Claim, Verification
@@ -25,6 +27,5 @@ from .verify import Claim, Verification
 __version__ = "0.4.0"
 
 __all__ = [
-    "CORE", "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "Derivation", "EvalCase", "Evaluation", "Explanation", "ExtractionError", "Fact", "Hit", "Hits", "InferenceStats", "LLMError", "LinkCandidate", "LinkReview", "Linker", "Membership", "MergeCandidate", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM",
-    "OntologyError", "OntologyImport",     "OntologyError", "OntologyImport", "PersistenceError", "Provenance", "Quarantined", "QueryError", "QueryResult", "Row", "Schema", "SchemaError", "Suggestion", "Summary", "TripleStore", "ValidationReport", "Verification", "Violation", "import_turtle",
+    "CORE", "CaseResult", "Chain", "Claim", "Class", "Community", "Conflict", "ConflictReport", "Derivation", "DisjointClassError", "DomainError", "EvalCase", "Evaluation", "Explanation", "ExtractionError", "Fact", "Hit", "Hits", "InferenceStats", "LLMError", "LinkCandidate", "LinkReview", "Linker", "Membership", "MergeCandidate", "MissingTypeError", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM", "Ontology", "OntologyError", "OntologyImport", "PersistenceError", "Provenance", "Quarantined", "QueryError", "QueryResult", "RangeError", "Relation", "Row", "Schema", "SchemaBuilder", "SchemaError", "SchemaViolation", "Suggestion", "Summary", "TripleStore", "TypeConflictError", "UndeclaredClassError", "UndeclaredRelationError", "ValidationReport", "Verification", "Violation", "import_turtle",
 ]

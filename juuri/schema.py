@@ -17,6 +17,73 @@ class SchemaError(ValueError):
     """Raised when a schema is malformed or a triple violates it."""
 
 
+class SchemaViolation(SchemaError):
+    """A triple that breaks the schema. Subclasses name the kind of problem.
+
+    kind: as in the quarantine ("domain", "range", ...). reason: what is
+    wrong. hint: how to fix it, or None. details: the names involved
+    (relation, expected, actual, entity, ...). str() is the reason plus the hint.
+    """
+
+    kind = "violation"
+
+    def __init__(self, reason: str, hint: Optional[str] = None, **details: object) -> None:
+        self.reason = reason
+        self.hint = hint
+        self.details = details
+        super().__init__(f"{reason}. Hint: {hint}" if hint else reason)
+
+
+class UndeclaredRelationError(SchemaViolation):
+    """The predicate is not a relation in the schema."""
+    kind = "undeclared_relation"
+
+
+class UndeclaredClassError(SchemaViolation):
+    """A type is not a class in the schema."""
+    kind = "undeclared_class"
+
+
+class MissingTypeError(SchemaViolation):
+    """An entity has no type, given or known."""
+    kind = "missing_type"
+
+
+class DomainError(SchemaViolation):
+    """The subject's type does not fit the relation."""
+    kind = "domain"
+
+
+class RangeError(SchemaViolation):
+    """The object's type does not fit the relation."""
+    kind = "range"
+
+
+class TypeConflictError(SchemaViolation):
+    """The entity is already typed differently."""
+    kind = "type_conflict"
+
+
+class DisjointClassError(TypeConflictError):
+    """The entity is already typed with a class disjoint from the new one."""
+    kind = "disjoint"
+
+
+VIOLATIONS = {c.kind: c for c in (UndeclaredRelationError, UndeclaredClassError, MissingTypeError,
+                                  DomainError, RangeError, TypeConflictError, DisjointClassError)}
+
+
+def _close(name: str, options: Iterable[str]) -> Optional[str]:
+    from difflib import get_close_matches
+
+    options = sorted(options)
+    found = get_close_matches(name, options, n=1, cutoff=0.6)
+    if not found:
+        lower = {o.casefold(): o for o in options}
+        found = [lower[name.casefold()]] if name.casefold() in lower else []
+    return found[0] if found else None
+
+
 class Schema:
     """Declares allowed classes and relations.
 
@@ -465,11 +532,47 @@ class Schema:
                 return kind, f"{label} of '{predicate}' must be '{expected}', got '{actual}'"
         return None
 
-    def check(self, subject_type: Optional[str], predicate: str, object_type: Optional[str]) -> None:
-        """Raise SchemaError unless the triple's relation and types are allowed."""
+    def check(self, subject_type: Optional[str], predicate: str, object_type: Optional[str],
+              subject: Optional[str] = None, obj: Optional[str] = None) -> None:
+        """Raise a SchemaViolation subclass unless the triple's relation and types are allowed.
+
+        subject / obj: the entity names, used only to word the hint.
+        """
         found = self.diagnose(subject_type, predicate, object_type)
         if found is not None:
-            raise SchemaError(found[1])
+            raise self.violation(found[0], found[1], subject_type, predicate, object_type, subject, obj)
+
+    def violation(self, kind: str, reason: str, subject_type: Optional[str], predicate: str,
+                  object_type: Optional[str], subject: Optional[str] = None, obj: Optional[str] = None) -> SchemaViolation:
+        """The typed exception for a diagnose() result, with a fix hint. It is returned, not raised."""
+        cls = VIOLATIONS.get(kind, SchemaViolation)
+        details = {"relation": predicate, "subject_type": subject_type, "object_type": object_type,
+                   "subject": subject, "object": obj}
+        hint: Optional[str] = None
+        if kind == "undeclared_relation":
+            near = _close(predicate, self.relations)
+            hint = (f"did you mean '{near}'?" if near else
+                    "declare it in the schema or a module, or collect suggestions with ingest(learn=True)")
+        elif kind == "undeclared_class":
+            bad = object_type if subject_type in self.classes else subject_type
+            near = _close(bad or "", self.classes)
+            details["actual"] = bad
+            hint = f"did you mean '{near}'?" if near else "declare the class, or accept_class() it"
+        elif kind == "missing_type":
+            hint = "pass subject_type / object_type the first time an entity appears"
+        elif kind in ("domain", "range"):
+            domain, rng = self.relations[predicate]
+            expected, actual = (domain, subject_type) if kind == "domain" else (rng, object_type)
+            details.update(expected=expected, actual=actual)
+            hint = f"'{predicate}' takes {domain} -> {rng}"
+            if (object_type is not None and subject_type is not None
+                    and self.diagnose(object_type, predicate, subject_type) is None):
+                hint += ". The subject and object look swapped: ingest(on_violation={'domain': 'swap'}) repairs this"
+            elif actual is not None and actual in self.classes and self.is_a(expected, actual):
+                hint += f". '{actual}' is more general than '{expected}': give the entity the type '{expected}' or a subclass of it"
+            elif actual is not None and actual in self.classes:
+                hint += f". Use '{expected}' or one of its subclasses, or make '{actual}' a subclass of '{expected}'"
+        return cls(reason, hint, **details)
 
 
 class Module:

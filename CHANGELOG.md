@@ -53,6 +53,8 @@ Phase 2: the ontology layer (see `juuri-phase2-ontology.md`).
   - `instances()`, query `"types"`, the `instances` op (which now accepts `as_of`) and `retrieve(classes=...)` count memberships on the `as_of` day.
 - Succession hints on conflicts: `Conflict.succession`, `ends` and `suggested_end`.
 - `TripleStore.end_fact()` closes an open period, recorded as `repair="ended"`.
+- Two ways to declare an ontology in Python: `Ontology`, `Class` and `Relation` for class style, and `SchemaBuilder` for a fluent builder. Both build a `Schema` or a `Module`.
+- Typed schema errors with fix hints: `SchemaViolation` and its subclasses `UndeclaredRelationError`, `UndeclaredClassError`, `MissingTypeError`, `DomainError`, `RangeError`, `TypeConflictError` and `DisjointClassError`. Each has `kind`, `reason`, `hint` and `details`. Adds `Schema.violation()`.
 - Structured queries: `"types"` and `"subclasses"` on `match`, and a new `instances` op. Both are described in the `ask()` prompt, which now also lists the class hierarchy.
 
 ### Changed
@@ -63,6 +65,7 @@ Phase 2: the ontology layer (see `juuri-phase2-ontology.md`).
 - `rename_class()`, `merge_classes()` and `split_class()` refuse a schema built from modules. Edit the module, or call `flatten()` first.
 - `retry_quarantine()` relabels entries that still fail with their current problem.
 - Citations show `[inferred]` for inferred facts.
+- `add()`, `Schema.check()` and `release()` raise `SchemaViolation` subclasses instead of a plain `SchemaError`. They are still `SchemaError`, but `str()` of the error now ends with `Hint: ...`.
 - `Claim.provenance` for a claim backed by an inferred fact holds the evidence of the stated facts behind it, not the inferred records.
 - `retrieve(expand=[...])` also follows the relations that imply a listed relation. Pass `subclasses=False` for the old exact behaviour.
 

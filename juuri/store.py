@@ -31,7 +31,8 @@ from .query import build_prompt as build_query_prompt
 from .resolve import MergeCandidate, name_score
 from .retrieve import Fact, Hit, Hits, cosine, estimate_tokens, top_seeds
 from .retrieve import _refs, _validity_note
-from .schema import KEEP, Module, Schema, SchemaError
+from .schema import (KEEP, DisjointClassError, Module, Schema, SchemaError, SchemaViolation,
+                     TypeConflictError)
 from .temporal import DateLike, covers, parse_as_of, parse_date
 from .validate import ValidationReport
 from .validate import validate as validate_cardinality
@@ -178,8 +179,10 @@ class TripleStore:
             st = self._resolve_type(subject, subject_type)
             ot = self._resolve_type(obj, object_type)
             if subject == obj and st is not None and ot is not None and st != ot:
-                raise SchemaError(f"'{subject}' cannot be both '{st}' and '{ot}'")
-            self.schema.check(st, predicate, ot)
+                raise TypeConflictError(f"'{subject}' cannot be both '{st}' and '{ot}'",
+                                        "the subject and object are the same entity, so they need the same type",
+                                        entity=subject, known=st, given=ot)
+            self.schema.check(st, predicate, ot, subject, obj)
             self._types[subject] = st
             self._types[obj] = ot
         tid = self._insert(subject, predicate, obj)
@@ -1712,7 +1715,7 @@ class TripleStore:
     def _release(self, item: Quarantined, s, p, o, st, ot, repair: str) -> int:
         found = self._diagnose(s, p, o, st, ot)
         if found is not None:
-            raise SchemaError(f"quarantined triple #{item.id} still breaks the schema: {found[1]}")
+            raise self._violation_for(found, s, p, o, st, ot, f"quarantined triple #{item.id} still breaks the schema: ")
         tid = -1
         for r in item.provenance:
             tid = self.add(s, p, o, st, ot, source=r.source, chunk_id=r.chunk_id, confidence=r.confidence,
@@ -1872,8 +1875,40 @@ class TripleStore:
     def _resolve_type(self, entity: str, given: Optional[str]) -> Optional[str]:
         known = self._types.get(entity)
         if given is not None and known is not None and given != known:
-            raise SchemaError(f"'{entity}' is already typed '{known}', got '{given}'")
+            raise self._type_error(entity, known, given)
         return given if given is not None else known
+
+    def _type_error(self, entity: str, known: str, given: str) -> TypeConflictError:
+        """The typed error for an entity given a type other than the one it has, with a hint."""
+        schema = self.schema
+        if schema is not None and given in schema.classes and schema.are_disjoint(known, given):
+            return DisjointClassError(
+                f"'{entity}' is typed '{known}', which is disjoint with '{given}'",
+                "this is probably a different entity with the same name: give it another name, or merge() the right one",
+                entity=entity, known=known, given=given)
+        if schema is not None and given in schema.classes and schema.is_a(given, known):
+            hint = f"'{given}' is a subclass of '{known}': use add_membership('{entity}', '{given}', ...) or split_class()"
+        else:
+            hint = "leave the type out to reuse the known one, or change it with migrate() / split_class()"
+        return TypeConflictError(f"'{entity}' is already typed '{known}', got '{given}'", hint,
+                                 entity=entity, known=known, given=given)
+
+    def _violation_for(self, found: Tuple[str, str], s: str, p: str, o: str,
+                       st: Optional[str], ot: Optional[str], prefix: str = "") -> SchemaViolation:
+        """The typed error for a _diagnose() result."""
+        kind, reason = found
+        s, o = self.canonical(s), self.canonical(o)
+        if kind in ("type_conflict", "disjoint"):
+            for entity, given in ((s, st), (o, ot)):
+                known = self._types.get(entity)
+                if given is not None and known is not None and given != known:
+                    error = self._type_error(entity, known, given)
+                    return type(error)(prefix + error.reason, error.hint, **error.details)
+            return TypeConflictError(prefix + reason, "an entity has one type", entity=s)
+        rs = st if st is not None else self._types.get(s)
+        ro = ot if ot is not None else self._types.get(o)
+        error = self._schema_for("check").violation(kind, reason, rs, p, ro, s, o)
+        return type(error)(prefix + error.reason, error.hint, **error.details)
 
     def type_of(self, entity: str) -> Optional[str]:
         return self._types.get(entity)

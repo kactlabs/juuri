@@ -90,6 +90,63 @@ store.provenance("Dhoni", "PLAYED_FOR", "CSK")
 
 Adding the same fact again from another source keeps one triple and adds a second provenance record.
 
+**Declaring an ontology**
+
+```python
+class Cricket(jr.Ontology):                    # hand-written: classes as Python classes
+    version = "v1"
+
+    class Person(jr.Class): pass
+    class Player(Person): pass                 # the Python base class is the parent
+    class Team(jr.Class):
+        disjoint_with = ["Person"]
+
+    PLAYED_FOR = jr.Relation(Player, Team, max=3)
+    LED = jr.Relation(Person, Team)
+    CAPTAINED = jr.Relation(Player, Team, implies=LED, functional=True)
+
+schema = Cricket.schema()
+module = Cricket.module("cricket", requires=["core"])
+
+schema = (jr.SchemaBuilder(version="v1")      # generated: a fluent builder
+          .cls("Person").cls("Player", parent="Person").cls("Team", disjoint_with=["Person"])
+          .relation("PLAYED_FOR", "Player", "Team", max=3)
+          .relation("LED", "Person", "Team")
+          .relation("CAPTAINED", "Player", "Team", implies="LED", functional=True)
+          .build())
+```
+
+Both build an ordinary `Schema` (or a `Module`), so the two examples give the same schema as the dict form. `jr.Relation` and `SchemaBuilder.relation` take one rule (`transitive`, `symmetric`, `inverse=`, `implies=`) and any constraints (`functional`, `inverse_functional`, `exclusive=`, `min=`, `max=`). In the class style:
+
+- A relation is named after its attribute, and `implies=`, `inverse=` and `exclusive=` take another `Relation` or a name.
+- Classes from another layer are given as names. A class whose parent lives in another layer sets `parent = "Agent"`, and `label` renames a class.
+- An `Ontology` subclass extends its base ontology.
+- A class with two parents, a name declared twice and two rules on one relation raise `SchemaError`.
+
+**Errors with fix hints**
+
+```python
+try:
+    store.add("RCB", "PLAYED_FOR", "Kohli", "Team", "Player")
+except jr.DomainError as e:
+    e.reason    # "subject of 'PLAYED_FOR' must be 'Player', got 'Team'"
+    e.hint      # "'PLAYED_FOR' takes Player -> Team. The subject and object look swapped: ..."
+    e.details   # {'relation': 'PLAYED_FOR', 'expected': 'Player', 'actual': 'Team', 'subject': 'RCB', ...}
+```
+
+A triple that breaks the schema raises a `SchemaViolation` subclass. Each has `kind`, `reason`, `hint` and `details`. All of them are still `SchemaError` and `ValueError`, so existing `except` clauses keep working. `str(e)` is the reason followed by `Hint: ...`.
+
+| Exception | kind | Example hint |
+|---|---|---|
+| `UndeclaredRelationError` | `undeclared_relation` | did you mean 'PLAYED_FOR'? |
+| `UndeclaredClassError` | `undeclared_class` | did you mean 'Player'? |
+| `MissingTypeError` | `missing_type` | pass subject_type / object_type the first time an entity appears |
+| `DomainError`, `RangeError` | `domain`, `range` | the subject and object look swapped, or the type is more general than needed |
+| `TypeConflictError` | `type_conflict` | use add_membership() for a narrower class, or migrate() |
+| `DisjointClassError` | `disjoint` | probably a different entity with the same name |
+
+`add()`, `Schema.check()` and `release()` raise them. `ingest` still quarantines instead of raising, with the same kinds.
+
 **Schema guard**
 
 With a schema, `add()` rejects undeclared relations and wrong subject or object types by raising `jr.SchemaError`. Pass types the first time an entity appears: `store.add("Dhoni", "PLAYED_FOR", "CSK", "Player", "Team")`. The type is remembered afterwards. Subclasses count as their parent class (`subclasses={"Batsman": "Player"}`).
