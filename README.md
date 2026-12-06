@@ -13,7 +13,8 @@ v0.4: the knowledge-graph RAG loop works end to end, with temporal facts, root-c
 | Step | What you get |
 |---|---|
 | Store | Typed (subject, predicate, object) triples, integer-interned strings, S/P/O indexes |
-| Schema | Allowed classes, relations with domain/range, subclasses, rules, constraints |
+| Schema | Allowed classes, relations with domain/range, subclasses, rules, constraints, versions |
+| Modules | A small core ontology plus modules you can load and unload at runtime |
 | Extract | LLM triple extraction through Ollama, including dates when the text gives them |
 | Provenance | Source, chunk ID, confidence and timestamp on every fact |
 | Temporal | `valid_from` / `valid_to` on facts, "as of" queries, fact history |
@@ -279,6 +280,46 @@ Each fact's evidence records the `version` of the schema it was added under. `st
 - `split_class(old, assign)`: the new classes become subclasses of `old`, so every relation that accepted `old` still accepts them. Entities not in `assign` keep `old`.
 - `Schema.rename_class`, `Schema.merge_classes` and `Schema.split_class` return a new schema without touching a store.
 - A relation that is renamed or removed is not migrated. `migrate()` reports the facts that use it.
+
+**Ontology modules**
+
+```python
+cricket = jr.Module(
+    "cricket",
+    classes=["Player", "Team", "Match"],
+    subclasses={"Player": "Agent", "Team": "Agent", "Match": "Event"},
+    relations={"PLAYED_FOR": ("Player", "Team"), "PLAYED_IN": ("Player", "Match")},
+    requires=["core"],
+)
+schema = jr.Schema([], {}, modules=[jr.CORE, cricket])   # base layer, then modules in order
+store = jr.TripleStore(schema=schema)
+
+store.load_module(awards)                         # at runtime, every fact stays
+result = store.unload_module("awards")            # SchemaError if facts still need it
+result = store.unload_module("awards", drop_facts=True)
+result.removed, result.retyped                    # facts deleted, {entity: (old class, new class)}
+```
+
+`jr.CORE` is the minimal core ontology juuri ships. Nothing uses it unless you load it.
+
+| Class | Parent | Meaning |
+|---|---|---|
+| `Entity` | | anything the graph talks about |
+| `Agent` | `Entity` | something that acts: a person, team, company or program |
+| `Event` | `Entity` | something that happens: a match, an incident, a release |
+| `Document` | `Entity` | a text the facts come from or refer to |
+
+Its relations are `PARTICIPATED_IN` (Agent → Event), `AUTHORED_BY` (Document → Agent) and `MENTIONS` (Document → Entity). `Agent`, `Event` and `Document` are disjoint.
+
+A `Module` takes the same arguments as `Schema`, plus a name and the modules it `requires`. A schema stacks modules on its own classes and relations, which form the base layer. The schema's `classes`, `relations` and other attributes show the combined result.
+
+- A module may only use classes and relations from the base, from itself, and from modules it requires, directly or through them. It may only give a parent class to classes it declares. These rules mean removing a module can never break another one.
+- Two layers may declare the same class or relation if they agree on it. It stays while any layer still has it. If they disagree on a relation's domain or range, a rule or a parent class, `SchemaError` names both layers. Constraints on one relation from several layers are combined.
+- Missing required modules, duplicate names and require cycles raise `SchemaError`.
+
+`load_module` keeps every fact and type. `unload_module` needs no re-ingest. It retypes each entity whose class goes away to the nearest parent class that remains, so a `Player` becomes an `Agent` when `cricket` is removed. Facts that would then break the schema make it fail with nothing changed, unless `drop_facts=True` deletes them. A module that another loaded module requires cannot be removed. Removed facts and the old types are not kept anywhere, so loading the module again does not restore them.
+
+`Schema.with_module`, `without_module` and `flatten` return new schemas. `rename_class`, `merge_classes` and `split_class` refuse a schema built from modules, because they cannot tell which layer to change. Change the module, or call `flatten()` first. `save`/`load` keep the modules. The Turtle export writes the combined ontology, so `import_turtle` gives back a schema without modules.
 
 **Save and load**
 

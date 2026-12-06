@@ -11,14 +11,15 @@ from .provenance import Provenance
 from .query import QueryError, QueryResult, Row
 from .resolve import MergeCandidate
 from .retrieve import Fact, Hit, Hits
-from .schema import Schema, SchemaError
-from .store import TripleStore
+from .core import CORE
+from .schema import Module, Schema, SchemaError
+from .store import ModuleUnload, TripleStore
 from .validate import ValidationReport, Violation
 from .verify import Claim, Verification
 
 __version__ = "0.4.0"
 
 __all__ = [
-    "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "EvalCase", "Evaluation", "ExtractionError", "Fact", "Hit", "Hits", "LLMError", "MergeCandidate", "OllamaEmbedder", "OllamaLLM",
+    "CORE", "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "EvalCase", "Evaluation", "ExtractionError", "Fact", "Hit", "Hits", "LLMError", "MergeCandidate", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM",
     "OntologyError", "OntologyImport",     "OntologyError", "OntologyImport", "PersistenceError", "Provenance", "QueryError", "QueryResult", "Row", "Schema", "SchemaError", "Summary", "TripleStore", "ValidationReport", "Verification", "Violation", "import_turtle",
 ]

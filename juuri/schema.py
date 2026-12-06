@@ -39,6 +39,9 @@ class Schema:
     the facts are in, and a max depends on the facts' validity dates.
     version: an optional label for this version of the ontology, e.g. "2024-06" or "v3".
         Every fact added under the schema records it. juuri does not order versions.
+    modules: Module layers on top of the classes and relations given here (the
+        base layer). The schema's attributes show the combined result, and
+        `modules` keeps each layer so it can be removed again. See Module.
     """
 
     def __init__(
@@ -50,10 +53,20 @@ class Schema:
         constraints: Optional[Mapping[str, Union[str, Sequence[str]]]] = None,
         disjoint: Optional[Iterable[Sequence[str]]] = None,
         version: Optional[str] = None,
+        modules: Optional[Sequence["Module"]] = None,
     ) -> None:
         if version is not None and (not isinstance(version, str) or not version.strip()):
             raise SchemaError("version must be a non-empty string or None")
         self.version = version
+        layers = list(modules or ())
+        for layer in layers:
+            if not isinstance(layer, Module):
+                raise SchemaError(f"modules must be Module objects, got {type(layer).__name__}")
+        self.modules: Dict[str, "Module"] = {m.name: m for m in layers}
+        self._base: Optional["Schema"] = None
+        if layers:
+            self._base = Schema(classes, relations, rules, subclasses, constraints, disjoint)
+            classes, relations, rules, subclasses, constraints, disjoint = _combine(self._base, layers)
         self.classes = set(classes)
         self.relations: Dict[str, Tuple[str, str]] = dict(relations)
         self.rules: Dict[str, str] = dict(rules or {})
@@ -148,7 +161,16 @@ class Schema:
             raise SchemaError(f"invalid rule '{rule}' for relation '{name}'")
 
     def to_dict(self) -> Dict[str, object]:
-        """The schema as plain data (dicts and lists of strings), sorted so the output is stable."""
+        """The schema as plain data (dicts and lists of strings), sorted so the output is stable.
+
+        With modules, the top-level keys hold the base layer only and
+        "modules" holds each module, in load order.
+        """
+        if self._base is not None:
+            data = self._base.to_dict()
+            data["version"] = self.version
+            data["modules"] = [m.to_dict() for m in self.modules.values()]
+            return data
         return {
             "classes": sorted(self.classes),
             "relations": {n: list(self.relations[n]) for n in sorted(self.relations)},
@@ -157,6 +179,7 @@ class Schema:
             "constraints": {n: list(self.constraints[n]) for n in sorted(self.constraints)},
             "disjoint": [list(p) for p in self.disjoint],
             "version": self.version,
+            "modules": [],
         }
 
     @classmethod
@@ -164,7 +187,7 @@ class Schema:
         """Rebuild a schema from to_dict() output. Raises SchemaError if the data is malformed."""
         if not isinstance(data, Mapping):
             raise SchemaError("schema data must be an object")
-        unknown = set(data) - {"classes", "relations", "rules", "subclasses", "constraints", "disjoint", "version"}
+        unknown = set(data) - {"classes", "relations", "rules", "subclasses", "constraints", "disjoint", "version", "modules"}
         if unknown:
             raise SchemaError(f"unknown schema keys: {sorted(unknown)}")
 
@@ -198,6 +221,9 @@ class Schema:
         version = data.get("version")
         if version is not None and not isinstance(version, str):
             raise SchemaError("'version' must be a string or null")
+        modules = data.get("modules", [])
+        if not isinstance(modules, (list, tuple)):
+            raise SchemaError("'modules' must be a list")
         return cls(
             strings(data.get("classes"), "classes"),
             {k: (v[0], v[1]) for k, v in relations.items()},
@@ -206,12 +232,52 @@ class Schema:
             {k: list(v) for k, v in constraints.items()},
             [tuple(p) for p in disjoint],
             version,
+            [Module.from_dict(m) for m in modules],
         )
+
+    # -- layering: each returns a new Schema and leaves this one unchanged --
+
+    def _layer_args(self) -> tuple:
+        base = self._base if self._base is not None else self
+        return (base.classes, base.relations, base.rules, base.subclasses,
+                {n: list(c) for n, c in base.constraints.items()}, base.disjoint)
+
+    def with_module(self, module: "Module", version=KEEP) -> "Schema":
+        """A copy with `module` added on top. A schema without modules becomes the base layer."""
+        if not isinstance(module, Module):
+            raise SchemaError("module must be a Module")
+        if module.name in self.modules:
+            raise SchemaError(f"module '{module.name}' is already loaded: remove it first to replace it")
+        return Schema(*self._layer_args(), version=self.version if version is KEEP else version,
+                      modules=list(self.modules.values()) + [module])
+
+    def without_module(self, name: str, version=KEEP) -> "Schema":
+        """A copy without module `name`. Raises SchemaError if it is not loaded or another module requires it."""
+        if name not in self.modules:
+            raise SchemaError(f"module '{name}' is not loaded")
+        dependents = sorted(m.name for m in self.modules.values() if name in m.requires)
+        if dependents:
+            raise SchemaError(f"module '{name}' is required by {dependents}: remove those first")
+        rest = [m for m in self.modules.values() if m.name != name]
+        return Schema(*self._layer_args(), version=self.version if version is KEEP else version, modules=rest)
+
+    def flatten(self) -> "Schema":
+        """A copy with the same classes and relations and no module layers."""
+        return Schema(self.classes, self.relations, self.rules, self.subclasses,
+                      {n: list(c) for n, c in self.constraints.items()}, self.disjoint, self.version)
+
+    def _no_modules(self, action: str) -> None:
+        if self.modules:
+            raise SchemaError(
+                f"{action} cannot tell which layer to change in a schema built from modules "
+                f"{sorted(self.modules)}: change the module itself, or call flatten() first"
+            )
 
     # -- migration: each returns a new Schema and leaves this one unchanged --
 
     def rename_class(self, old: str, new: str, version=KEEP) -> "Schema":
         """A copy with class `old` called `new` everywhere. `new` must not exist yet."""
+        self._no_modules("rename_class")
         if old not in self.classes:
             raise SchemaError(f"undeclared class '{old}'")
         if not isinstance(new, str) or not new.strip():
@@ -228,6 +294,7 @@ class Schema:
         Raises SchemaError if the merged class would get two different parent
         classes, or if two of the merged classes are disjoint.
         """
+        self._no_modules("merge_classes")
         if isinstance(classes, str) or not classes:
             raise SchemaError("classes must be a non-empty list of class names")
         for cls in classes:
@@ -269,6 +336,7 @@ class Schema:
         `old` stays as their parent, so every relation that accepts `old`
         accepts the new classes too and no stored fact breaks.
         """
+        self._no_modules("split_class")
         if old not in self.classes:
             raise SchemaError(f"undeclared class '{old}'")
         if isinstance(into, str) or not into:
@@ -318,3 +386,198 @@ class Schema:
                 raise SchemaError(
                     f"{label} of '{predicate}' must be '{expected}', got '{actual}'"
                 )
+
+
+class Module:
+    """One layer of an ontology: classes, relations, rules and constraints with a name.
+
+    A module may use classes and relations from the base schema, from itself,
+    and from the modules it `requires` (directly or through them), and nothing
+    else, so removing a module can never break another one. It can only give
+    a parent class to classes it declares itself. Declaring a class or
+    relation that another layer also declares is allowed when the
+    declarations agree: the class or relation stays while any layer still has it.
+
+    The arguments are the same as Schema's. Constraints from several layers
+    on one relation are combined.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        classes: Iterable[str] = (),
+        relations: Optional[Mapping[str, Tuple[str, str]]] = None,
+        rules: Optional[Mapping[str, str]] = None,
+        subclasses: Optional[Mapping[str, str]] = None,
+        constraints: Optional[Mapping[str, Union[str, Sequence[str]]]] = None,
+        disjoint: Optional[Iterable[Sequence[str]]] = None,
+        requires: Sequence[str] = (),
+    ) -> None:
+        if not isinstance(name, str) or not name.strip():
+            raise SchemaError("module name must be a non-empty string")
+        self.name = name
+        where = f"module '{name}'"
+        if isinstance(classes, str):
+            raise SchemaError(f"{where}: classes must be a list of names, not a string")
+        self.classes = frozenset(classes)
+        if not all(isinstance(c, str) and c for c in self.classes):
+            raise SchemaError(f"{where}: class names must be non-empty strings")
+        self.relations: Dict[str, Tuple[str, str]] = {}
+        for rel, pair in (relations or {}).items():
+            if not isinstance(rel, str) or not rel or isinstance(pair, str) or len(pair) != 2 \
+                    or not all(isinstance(c, str) for c in pair):
+                raise SchemaError(f"{where}: relations must map names to (domain, range)")
+            self.relations[rel] = (pair[0], pair[1])
+        for label, value in (("rules", rules), ("subclasses", subclasses)):
+            if not all(isinstance(k, str) and isinstance(v, str) for k, v in (value or {}).items()):
+                raise SchemaError(f"{where}: {label} must map names to strings")
+        self.rules: Dict[str, str] = dict(rules or {})
+        self.subclasses: Dict[str, str] = dict(subclasses or {})
+        self.constraints: Dict[str, Tuple[str, ...]] = {}
+        for rel, value in (constraints or {}).items():
+            items = [value] if isinstance(value, str) else list(value)
+            if not isinstance(rel, str) or not items or not all(isinstance(i, str) for i in items):
+                raise SchemaError(f"{where}: constraints must map relation names to a constraint or a list of them")
+            self.constraints[rel] = tuple(dict.fromkeys(items))
+        pairs = []
+        for pair in disjoint or ():
+            if isinstance(pair, str) or len(pair) != 2 or not all(isinstance(c, str) for c in pair):
+                raise SchemaError(f"{where}: disjoint entries must be pairs of class names")
+            pairs.append(tuple(sorted(pair)))
+        self.disjoint: Tuple[Tuple[str, str], ...] = tuple(sorted(set(pairs)))
+        if isinstance(requires, str) or not all(isinstance(r, str) and r for r in requires):
+            raise SchemaError(f"{where}: requires must be a list of module names")
+        if name in requires:
+            raise SchemaError(f"{where} cannot require itself")
+        self.requires: Tuple[str, ...] = tuple(dict.fromkeys(requires))
+
+    def __repr__(self) -> str:
+        return f"Module({self.name!r}, {len(self.classes)} classes, {len(self.relations)} relations)"
+
+    def to_dict(self) -> Dict[str, object]:
+        """The module as plain data, sorted so the output is stable."""
+        return {
+            "name": self.name,
+            "requires": list(self.requires),
+            "classes": sorted(self.classes),
+            "relations": {n: list(self.relations[n]) for n in sorted(self.relations)},
+            "rules": {n: self.rules[n] for n in sorted(self.rules)},
+            "subclasses": {n: self.subclasses[n] for n in sorted(self.subclasses)},
+            "constraints": {n: list(self.constraints[n]) for n in sorted(self.constraints)},
+            "disjoint": [list(p) for p in self.disjoint],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> "Module":
+        """Rebuild a module from to_dict() output. Raises SchemaError if the data is malformed."""
+        if not isinstance(data, Mapping):
+            raise SchemaError("module data must be an object")
+        keys = {"name", "requires", "classes", "relations", "rules", "subclasses", "constraints", "disjoint"}
+        unknown = set(data) - keys
+        if unknown:
+            raise SchemaError(f"unknown module keys: {sorted(unknown)}")
+        for key, kind in (("classes", list), ("requires", list), ("disjoint", list),
+                          ("relations", Mapping), ("rules", Mapping), ("subclasses", Mapping), ("constraints", Mapping)):
+            if key in data and not isinstance(data[key], kind):
+                raise SchemaError(f"module '{key}' has the wrong shape")
+        try:
+            return cls(
+                data.get("name"), data.get("classes", []), data.get("relations", {}), data.get("rules", {}),
+                data.get("subclasses", {}), data.get("constraints", {}), data.get("disjoint", []),
+                data.get("requires", []),
+            )
+        except TypeError as exc:
+            raise SchemaError(f"invalid module data: {exc}") from exc
+
+
+def _combine(base: Schema, layers: Sequence[Module]) -> tuple:
+    """Stack module layers on a base schema. Returns Schema arguments for the result.
+
+    Raises SchemaError for duplicate or missing modules, require cycles, a
+    module that uses something it does not declare or require, and layers
+    that disagree about a relation, a rule or a parent class.
+    """
+    by_name: Dict[str, Module] = {}
+    for layer in layers:
+        if layer.name in by_name:
+            raise SchemaError(f"module '{layer.name}' is listed twice")
+        by_name[layer.name] = layer
+    for layer in layers:
+        for need in layer.requires:
+            if need not in by_name:
+                raise SchemaError(f"module '{layer.name}' requires module '{need}', which is not loaded")
+
+    def reach(name: str, path: Tuple[str, ...] = ()) -> set:
+        if name in path:
+            raise SchemaError(f"modules require each other in a cycle: {' -> '.join(path + (name,))}")
+        found = set()
+        for need in by_name[name].requires:
+            found |= {need} | reach(need, path + (name,))
+        return found
+
+    classes = set(base.classes)
+    relations = dict(base.relations)
+    rules = dict(base.rules)
+    subclasses = dict(base.subclasses)
+    constraints = {n: list(c) for n, c in base.constraints.items()}
+    disjoint = list(base.disjoint)
+    owner: Dict[Tuple[str, str], str] = {}
+    for key in relations:
+        owner[("relation", key)] = "the base schema"
+    for key in rules:
+        owner[("rule", key)] = "the base schema"
+    for key in subclasses:
+        owner[("parent", key)] = "the base schema"
+
+    def agree(kind: str, key: str, store: Dict[str, object], value: object, layer: Module) -> None:
+        if key in store and store[key] != value:
+            raise SchemaError(
+                f"{kind} of '{key}' is {store[key]!r} in {owner[(kind, key)]} but {value!r} in module '{layer.name}'"
+            )
+        store[key] = value
+        owner.setdefault((kind, key), f"module '{layer.name}'")
+
+    for layer in layers:
+        needed = [by_name[n] for n in sorted(reach(layer.name))]
+        known_classes = set(base.classes) | layer.classes
+        known_relations = set(base.relations) | set(layer.relations)
+        for other in needed:
+            known_classes |= other.classes
+            known_relations |= set(other.relations)
+        where = f"module '{layer.name}'"
+        for rel, (domain, rng) in layer.relations.items():
+            for cls in (domain, rng):
+                if cls not in known_classes:
+                    raise SchemaError(f"{where}: relation '{rel}' uses class '{cls}', which the module neither declares nor requires")
+        for child, parent in layer.subclasses.items():
+            if child not in layer.classes:
+                raise SchemaError(f"{where}: can only give a parent to classes it declares, not '{child}'")
+            if parent not in known_classes:
+                raise SchemaError(f"{where}: parent class '{parent}' is neither declared nor required")
+        for pair in layer.disjoint:
+            for cls in pair:
+                if cls not in known_classes:
+                    raise SchemaError(f"{where}: disjoint uses class '{cls}', which the module neither declares nor requires")
+        for rel, rule in layer.rules.items():
+            target = rule.partition(":")[2]
+            for name in [rel] + ([target] if target else []):
+                if name not in known_relations:
+                    raise SchemaError(f"{where}: rule uses relation '{name}', which the module neither declares nor requires")
+        for rel, items in layer.constraints.items():
+            targets = [i.partition(":")[2] for i in items if i.startswith("exclusive:")]
+            for name in [rel] + targets:
+                if name not in known_relations:
+                    raise SchemaError(f"{where}: constraint uses relation '{name}', which the module neither declares nor requires")
+
+        classes |= layer.classes
+        for rel, pair in layer.relations.items():
+            agree("relation", rel, relations, pair, layer)
+        for rel, rule in layer.rules.items():
+            agree("rule", rel, rules, rule, layer)
+        for child, parent in layer.subclasses.items():
+            agree("parent", child, subclasses, parent, layer)
+        for rel, items in layer.constraints.items():
+            merged = constraints.setdefault(rel, [])
+            merged.extend(i for i in items if i not in merged)
+        disjoint.extend(layer.disjoint)
+    return classes, relations, rules, subclasses, constraints, disjoint

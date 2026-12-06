@@ -3,6 +3,7 @@
 import hashlib
 from array import array
 from collections import deque
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
@@ -20,7 +21,7 @@ from .query import build_prompt as build_query_prompt
 from .resolve import MergeCandidate, name_score
 from .retrieve import Fact, Hit, Hits, cosine, estimate_tokens, top_seeds
 from .retrieve import _refs, _validity_note
-from .schema import KEEP, Schema, SchemaError
+from .schema import KEEP, Module, Schema, SchemaError
 from .temporal import DateLike, covers, parse_as_of, parse_date
 from .validate import ValidationReport
 from .validate import validate as validate_cardinality
@@ -61,6 +62,19 @@ def _check_walk(direction: str, max_hops: int) -> None:
         raise ValueError("direction must be 'out', 'in' or 'both'")
     if max_hops < 1:
         raise ValueError("max_hops must be >= 1")
+
+
+@dataclass(frozen=True)
+class ModuleUnload:
+    """What TripleStore.unload_module() changed.
+
+    removed: facts deleted because they needed the module (only with drop_facts=True).
+    retyped: {entity: (old class, new class)} for entities still in the graph.
+    """
+
+    module: str
+    removed: Tuple[Triple, ...]
+    retyped: Dict[str, Tuple[str, Optional[str]]]
 
 
 class TripleStore:
@@ -346,14 +360,17 @@ class TripleStore:
         self._rebuild({old: new})
         return before - len(self)
 
-    def _rebuild(self, mapping: Dict[str, str], drop_source: Optional[str] = None) -> None:
+    def _rebuild(self, mapping: Dict[str, str], drop_source: Optional[str] = None, drop_ids: Optional[set] = None) -> None:
         """Re-insert every triple with entity names replaced per `mapping`.
 
         If drop_source is set, that source's provenance is removed and triples
-        left with no provenance are dropped.
+        left with no provenance are dropped. Triples whose ID is in drop_ids
+        are dropped.
         """
         old = []
         for t in range(len(self._s)):
+            if drop_ids and t in drop_ids:
+                continue
             records = self._prov.get(t, [])
             if drop_source is not None:
                 remaining = [r for r in records if r.source != drop_source]
@@ -922,6 +939,69 @@ class TripleStore:
         self.schema = schema
         self._types = types
         return changed
+
+    def load_module(self, module: Module, version=KEEP) -> None:
+        """Add an ontology module to the schema. Stored facts and entity types stay as they are.
+
+        A store without a schema gets one made of just this module, which
+        works only while the store has no untyped facts.
+        version: the new schema version (default: keep the current one).
+        """
+        if self.schema is None:
+            schema = Schema([], {}, version=None if version is KEEP else version, modules=[module])
+        else:
+            schema = self.schema.with_module(module, version)
+        self.migrate(schema)
+
+    def unload_module(self, name: str, drop_facts: bool = False, version=KEEP) -> ModuleUnload:
+        """Remove an ontology module from the schema without re-ingesting anything.
+
+        An entity whose class leaves the schema is retyped to its nearest
+        parent class that remains. Facts that then break the schema (they use
+        the module's relations, or an entity with no class left) make the call
+        fail with SchemaError, and nothing changes, unless drop_facts=True
+        removes them. Raises SchemaError if another module requires this one.
+        Facts and types are not kept aside: loading the module again does not
+        bring removed facts back.
+        """
+        schema = self._schema_for("unload_module")
+        new = schema.without_module(name, version)
+        types: Dict[str, str] = {}
+        retyped: Dict[str, Tuple[str, Optional[str]]] = {}
+        for entity, cls in self._types.items():
+            target: Optional[str] = cls
+            while target is not None and target not in new.classes:
+                target = schema.subclasses.get(target)
+            if target != cls:
+                retyped[entity] = (cls, target)
+            if target is not None:
+                types[entity] = target
+        broken: List[Tuple[int, Triple, str]] = []
+        for tid in range(len(self)):
+            s, p, o = self.get(tid)
+            try:
+                new.check(types.get(s), p, types.get(o))
+            except SchemaError as exc:
+                broken.append((tid, (s, p, o), str(exc)))
+        if broken and not drop_facts:
+            shown = "\n- ".join(f"{t}: {why}" for _, t, why in broken[:10])
+            more = f"\n... and {len(broken) - 10} more" if len(broken) > 10 else ""
+            raise SchemaError(
+                f"{len(broken)} fact(s) need module '{name}', nothing changed "
+                f"(pass drop_facts=True to remove them):\n- {shown}{more}"
+            )
+        if broken:
+            self._rebuild({}, drop_ids={tid for tid, _, _ in broken})
+        present = set(self.entities())
+        self._types = {e: t for e, t in types.items() if e in present}
+        for entity in [e for e in self._emb if e not in present]:
+            del self._emb[entity]
+        self.schema = new
+        return ModuleUnload(
+            name,
+            tuple(t for _, t, _ in broken),
+            {e: change for e, change in sorted(retyped.items()) if e in present},
+        )
 
     def _schema_for(self, action: str) -> Schema:
         if self.schema is None:
