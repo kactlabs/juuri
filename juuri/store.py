@@ -17,6 +17,8 @@ from .export import to_turtle as export_turtle
 from .paths import Chain
 from .persist import dump, read, restore, write
 from .provenance import Provenance
+from .learn import CANDIDATE_KINDS, Suggestion
+from .learn import suggest as suggest_ontology
 from .quarantine import INGEST_KINDS, KINDS, REPAIRS, Quarantined, parse_policy
 from .query import QueryResult, parse_query, run_query
 from .query import build_prompt as build_query_prompt
@@ -834,6 +836,7 @@ class TripleStore:
         relations_per_chunk: Optional[int] = None,
         constrained: bool = True,
         on_violation=None,
+        learn: bool = False,
     ) -> int:
         """Extract triples from text with an LLM and store them. Returns how many distinct triples were stored.
 
@@ -859,6 +862,12 @@ class TripleStore:
         entity's known type if that fits. A repair that does not fit
         quarantines the triple. A string sets every kind at once.
 
+        learn=True lets the LLM propose new relation and class names when a
+        stated fact fits none of the listed ones. Those triples are
+        quarantined as undeclared_relation / undeclared_class, and
+        suggest_ontology() turns them into suggestions. It needs those two
+        kinds to be quarantined, not rejected.
+
         With replace=True (default), re-ingesting a named source first removes
         that source's earlier facts, so edited documents do not leave stale
         facts behind. Facts from other sources, and facts shared with them,
@@ -870,6 +879,8 @@ class TripleStore:
         if self.schema is None:
             raise SchemaError("ingest requires a schema")
         policy = parse_policy(on_violation)
+        if learn and any(policy[k] != "quarantine" for k in ("undeclared_relation", "undeclared_class")):
+            raise ValueError("learn=True needs undeclared_relation and undeclared_class to be quarantined")
         slicer = None
         if relations_per_chunk is not None:
             slicer = RelationSlicer(self.schema, embedder, relations_per_chunk)
@@ -882,7 +893,7 @@ class TripleStore:
         else:
             docs = [(source, d) for d in docs]
         extracted = [
-            (name, [t for t in extract_triples(doc, self.schema, llm, max_chars, slicer, constrained, check=False)
+            (name, [t for t in extract_triples(doc, self.schema, llm, max_chars, slicer, constrained, check=False, learn=learn)
                     if t["confidence"] >= min_confidence])
             for name, doc in docs
         ]
@@ -1233,10 +1244,82 @@ class TripleStore:
             raise ValueError(f"unknown kinds: {sorted(unknown)}")
         released = []
         for _, item in sorted(self._quarantine.items()):
-            if item.kind in wanted and self._diagnose(*item.triple, item.subject_type, item.object_type) is None:
+            if item.kind not in wanted:
+                continue
+            found = self._diagnose(*item.triple, item.subject_type, item.object_type)
+            if found is None:
                 self._release(item, *item.triple, item.subject_type, item.object_type, "retry")
                 released.append(item.id)
+            elif found != (item.kind, item.reason):
+                # still broken, for a different reason now (e.g. the relation exists but a class does not)
+                self._quarantine[item.id] = _with(item, kind=found[0], reason=found[1])
         return released
+
+    # -- ontology learning -------------------------------------------------
+
+    def suggest_ontology(self, min_support: int = 3, min_sources: int = 1) -> List[Suggestion]:
+        """Relations and classes the extracted text keeps using but the schema lacks.
+
+        Built from quarantined undeclared_relation / undeclared_class entries,
+        for example from ingest(learn=True). A candidate is suggested once it
+        appears in at least min_support distinct chunks from at least
+        min_sources sources. Most supported first. Nothing is changed.
+        """
+        return suggest_ontology(self, min_support, min_sources)
+
+    def accept_relation(self, name: str, domain: str, range: str, version=KEEP) -> List[int]:
+        """Add a relation to the schema and release the quarantined triples that now fit.
+
+        Returns the released quarantine IDs. See Schema.extend() for where it goes.
+        """
+        schema = self._schema_for("accept_relation").extend(relations={name: (domain, range)}, version=version)
+        return self._accept(schema)
+
+    def accept_class(self, name: str, parent: Optional[str] = None, version=KEEP) -> List[int]:
+        """Add a class (optionally under `parent`) and release the quarantined triples that now fit."""
+        schema = self._schema_for("accept_class").extend(
+            classes=[name], subclasses={name: parent} if parent is not None else None, version=version)
+        return self._accept(schema)
+
+    def accept(self, suggestion: Suggestion, version=KEEP) -> List[int]:
+        """Accept a suggestion with its own proposal. Raises ValueError if it is not ready.
+
+        A suggestion is not ready when juuri could not propose a domain,
+        range or parent, or it uses classes that are not declared yet. Use
+        accept_relation() / accept_class() with your own values then.
+        """
+        if not suggestion.ready:
+            raise ValueError(f"suggestion {suggestion.kind} '{suggestion.name}' has no complete proposal: "
+                             "accept the classes it needs first, or use accept_relation() / accept_class()")
+        if suggestion.kind == "relation":
+            return self.accept_relation(suggestion.name, suggestion.domain, suggestion.range, version)
+        return self.accept_class(suggestion.name, suggestion.parent, version)
+
+    def _accept(self, schema: Schema) -> List[int]:
+        self.migrate(schema)
+        return self.retry_quarantine(kinds=list(CANDIDATE_KINDS) + ["domain", "range", "missing_type"])
+
+    def dismiss_suggestion(self, kind: str, name: str) -> int:
+        """Discard the quarantined triples behind a suggestion. Returns how many entries were removed.
+
+        Nothing remembers the dismissal: new text that uses the name again
+        will build a new suggestion.
+        """
+        if kind not in ("relation", "class"):
+            raise ValueError("kind must be 'relation' or 'class'")
+        schema = self._schema_for("dismiss_suggestion")
+        removed = 0
+        for qid, item in list(self._quarantine.items()):
+            if item.kind not in CANDIDATE_KINDS:
+                continue
+            if kind == "relation":
+                hit = item.triple[1] == name and name not in schema.relations
+            else:
+                hit = name not in schema.classes and name in (item.subject_type, item.object_type)
+            if hit:
+                del self._quarantine[qid]
+                removed += 1
+        return removed
 
     def enforce_cardinality(
         self,

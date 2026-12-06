@@ -4,7 +4,7 @@ Target profile: OWL 2 RL. Every construct here has a rule-based, in-memory
 reading in OWL 2 RL, so the exported Turtle stays inside that profile.
 """
 
-from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 _SIMPLE_RULES = {"transitive", "symmetric"}
 _PARAM_RULES = {"implies", "inverse"}
@@ -260,6 +260,57 @@ class Schema:
             raise SchemaError(f"module '{name}' is required by {dependents}: remove those first")
         rest = [m for m in self.modules.values() if m.name != name]
         return Schema(*self._layer_args(), version=self.version if version is KEEP else version, modules=rest)
+
+    def extend(
+        self,
+        classes: Iterable[str] = (),
+        relations: Optional[Mapping[str, Tuple[str, str]]] = None,
+        subclasses: Optional[Mapping[str, str]] = None,
+        version=KEEP,
+    ) -> "Schema":
+        """A copy with new classes, relations and parent classes added. Nothing is removed.
+
+        Without modules they are added to the schema itself. With modules
+        they go into a module named "learned", created or replaced as
+        needed, which requires the modules whose classes it uses.
+        Raises SchemaError if a name already exists with a different meaning.
+        """
+        classes = set(classes)
+        relations = dict(relations or {})
+        subclasses = dict(subclasses or {})
+        for name in classes:
+            if name in self.classes:
+                raise SchemaError(f"class '{name}' already exists")
+        for name in relations:
+            if name in self.relations:
+                raise SchemaError(f"relation '{name}' already exists")
+        for child in subclasses:
+            if child not in classes:
+                raise SchemaError(f"extend() can only give a parent to a class it adds, not '{child}'")
+        new_version = self.version if version is KEEP else version
+        if not self.modules:
+            return Schema(self.classes | classes, {**self.relations, **relations}, self.rules,
+                          {**self.subclasses, **subclasses}, {n: list(c) for n, c in self.constraints.items()},
+                          self.disjoint, new_version)
+        old = self.modules.get("learned")
+        learned_classes = set(old.classes if old else ()) | classes
+        learned_relations = {**(old.relations if old else {}), **relations}
+        learned_subclasses = {**(old.subclasses if old else {}), **subclasses}
+        used = {c for pair in learned_relations.values() for c in pair} | set(learned_subclasses.values())
+        base = self._base.classes if self._base is not None else set()
+        requires: List[str] = []
+        for cls in sorted(used - learned_classes - base):
+            for module in self.modules.values():  # the first module, in load order, that declares it
+                if module.name != "learned" and cls in module.classes:
+                    if module.name not in requires:
+                        requires.append(module.name)
+                    break
+        module = Module("learned", learned_classes, learned_relations,
+                        old.rules if old else None, learned_subclasses,
+                        {n: list(c) for n, c in old.constraints.items()} if old else None,
+                        old.disjoint if old else None, requires)
+        start = self.without_module("learned") if old else self
+        return start.with_module(module, new_version)
 
     def flatten(self) -> "Schema":
         """A copy with the same classes and relations and no module layers."""

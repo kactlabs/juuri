@@ -61,8 +61,11 @@ def slice_classes(schema: Schema, relations: Sequence[str]) -> List[str]:
     return sorted(wanted)
 
 
-def build_prompt(text: str, schema: Schema, relations: Optional[Sequence[str]] = None) -> str:
-    """The extraction prompt for one chunk. relations: only offer these (default: all)."""
+def build_prompt(text: str, schema: Schema, relations: Optional[Sequence[str]] = None, learn: bool = False) -> str:
+    """The extraction prompt for one chunk. relations: only offer these (default: all).
+
+    learn=True also allows new relation and class names, for ontology learning.
+    """
     names = sorted(schema.relations) if relations is None else sorted(relations)
     unknown = [n for n in names if n not in schema.relations]
     if unknown:
@@ -72,18 +75,22 @@ def build_prompt(text: str, schema: Schema, relations: Optional[Sequence[str]] =
         f"- {c} (a kind of {schema.subclasses[c]})" if c in schema.subclasses else f"- {c}" for c in classes
     )
     relation_lines = "\n".join(f"- {n}: {schema.relations[n][0]} -> {schema.relations[n][1]}" for n in names)
-    return load_prompt("extract").format(classes=class_lines, relations=relation_lines, text=text)
+    extra = load_prompt("learn").rstrip("\n") if learn else ""
+    return load_prompt("extract").format(classes=class_lines, relations=relation_lines, text=text, extra_rules=extra)
 
 
-def output_schema(schema: Schema, relations: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+def output_schema(schema: Schema, relations: Optional[Sequence[str]] = None, learn: bool = False) -> Dict[str, Any]:
     """A JSON Schema for the extraction reply, with predicates and types limited to the vocabulary.
 
     It cannot say which types go with which relation, so parse_triples()
-    still checks every triple against the schema.
+    still checks every triple against the schema. learn=True keeps the
+    shape but allows any predicate and type names.
     """
     names = sorted(schema.relations) if relations is None else sorted(relations)
     classes = sorted(schema.classes) if relations is None else slice_classes(schema, names)
     text = {"type": "string"}
+    class_field = text if learn else {"type": "string", "enum": classes}
+    predicate_field = text if learn else {"type": "string", "enum": names}
     return {
         "type": "object",
         "properties": {
@@ -93,10 +100,10 @@ def output_schema(schema: Schema, relations: Optional[Sequence[str]] = None) -> 
                     "type": "object",
                     "properties": {
                         "subject": text,
-                        "subject_type": {"type": "string", "enum": classes},
-                        "predicate": {"type": "string", "enum": names},
+                        "subject_type": class_field,
+                        "predicate": predicate_field,
                         "object": text,
-                        "object_type": {"type": "string", "enum": classes},
+                        "object_type": class_field,
                         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                         "valid_from": text,
                         "valid_to": text,
@@ -205,10 +212,12 @@ def extract_triples(
     slicer: Optional[RelationSlicer] = None,
     constrained: bool = True,
     check: bool = True,
+    learn: bool = False,
 ) -> List[Dict[str, Any]]:
     """Run LLM extraction over every chunk of text and return valid triples.
 
     check=False also returns triples that break the schema, for quarantine.
+    learn=True lets the LLM propose new relation and class names (use with check=False).
 
     slicer: offer each chunk only the relations it picks (default: all).
     constrained: use llm.complete_json() with output_schema() when the
@@ -220,8 +229,8 @@ def extract_triples(
     use_json = constrained and callable(getattr(llm, "complete_json", None)) and bool(schema.relations)
     out: List[Dict[str, Any]] = []
     for index, (chunk, offered) in enumerate(zip(chunks, slices)):
-        prompt = build_prompt(chunk, schema, offered)
-        raw = llm.complete_json(prompt, output_schema(schema, offered)) if use_json else llm.complete(prompt)
+        prompt = build_prompt(chunk, schema, offered, learn)
+        raw = llm.complete_json(prompt, output_schema(schema, offered, learn)) if use_json else llm.complete(prompt)
         for triple in parse_triples(raw, schema, check):
             triple["relations_offered"] = tuple(offered) if offered is not None else tuple(sorted(schema.relations))
             triple["chunk"] = chunk

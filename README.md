@@ -308,6 +308,44 @@ A triple that breaks the ontology during `ingest` is kept in a separate quaranti
 - Cardinality is still not checked on insert (see Cardinality). `enforce_cardinality(keep=..., relations=None, as_of=None, include_undated=False)` keeps the N best facts of each `max:N` violation and moves the rest, with all their provenance, to quarantine. `keep` is `"confidence"` (then the most recently recorded), `"newest"` or `"oldest"`. By default it only acts on proven violations, so undated facts are never moved. A `min` violation is not repaired, because juuri will not make up a missing fact.
 - `add()` is unchanged: it raises `SchemaError` and quarantines nothing. Quarantined names are stored as they were at quarantine time. `release` resolves later merges.
 
+**Ontology learning**
+
+```python
+store.ingest(docs, llm, learn=True)          # the LLM may propose new relation and class names
+for s in store.suggest_ontology(min_support=3, min_sources=1):
+    print(s.to_context())
+# RELATION CAPTAINED: seen in 4 chunk(s) from 2 source(s)
+#   proposed: Person -> Team
+#   seen as: Person -> Team x4, Player -> Team x4
+store.accept(s)                              # use the proposal, if s.ready
+store.accept_relation("CAPTAINED", "Person", "Team")
+store.accept_class("Town", parent="City")
+store.dismiss_suggestion("relation", "COACHED_BY")
+```
+
+Constrained output limits the LLM to the schema's names, so by default it can never propose anything new. `ingest(learn=True)` opens the vocabulary and adds a prompt rule (from `prompts/learn.txt`) that allows a new `UPPER_SNAKE_CASE` relation or `CamelCase` class only when no listed one fits. Those triples are quarantined as `undeclared_relation` or `undeclared_class`, so `learn=True` refuses an `on_violation` that rejects those kinds.
+
+- `suggest_ontology()` groups those quarantine entries by name and counts **support**: the number of distinct chunks the name appears in. A name is suggested once it reaches `min_support` chunks (default 3) from `min_sources` sources (default 1). Nothing changes until you accept.
+- A relation suggestion proposes as domain the closest declared class shared by every subject type seen, and the same for the range. A class suggestion proposes as parent the closest class shared by the classes the relations expected where it was used, so `Town` seen as the object of `BORN_IN` (range `City`) is proposed under `City`.
+- `s.needs` lists undeclared classes a relation depends on. `s.ready` is false until those are accepted, or when no shared class exists. `accept(s)` then raises, and you call `accept_relation` or `accept_class` with your own values.
+- Accepting adds the name with `Schema.extend()`, checks every fact, and releases the quarantined triples that now fit, with `repair="retry"`. Triples that still break the schema stay, relabelled with their new problem. In a schema built from modules, accepted names go into a module called `learned`, which requires the modules whose classes it uses.
+- `dismiss_suggestion` discards the entries. Nothing remembers the dismissal, so text that uses the name again builds a new suggestion.
+- Names are grouped exactly as the LLM wrote them, so `PLAYED_IN` and `played_in` are two suggestions.
+
+**Command line**
+
+```
+juuri suggest graph.json --min-support 3
+juuri accept-relation graph.json CAPTAINED --domain Person --range Team
+juuri accept-class graph.json Town --parent City
+juuri dismiss graph.json relation COACHED_BY
+juuri quarantine graph.json --kind domain
+juuri release graph.json 12 --object-type City
+juuri discard graph.json 13
+```
+
+The `juuri` command (also `python -m juuri`) reviews a store saved with `save()`. Commands that change it write it back to the same file atomically. Errors print one line and exit with status 1.
+
 **Versioning and migration**
 
 ```python

@@ -1,0 +1,1 @@
+- Exception to the first rule: if the text clearly states a fact that none of the listed relations can express, you may use a new relation name in UPPER_SNAKE_CASE, and if an entity fits none of the listed classes, you may use a new class name in CamelCase. Prefer the listed names whenever one fits. New names are held for human review, not stored as facts.

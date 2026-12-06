@@ -8,6 +8,7 @@ from .ontology import OntologyError, OntologyImport, import_turtle
 from .paths import Chain
 from .persist import PersistenceError
 from .provenance import Provenance
+from .learn import Suggestion
 from .quarantine import Quarantined
 from .query import QueryError, QueryResult, Row
 from .resolve import MergeCandidate
@@ -22,5 +23,5 @@ __version__ = "0.4.0"
 
 __all__ = [
     "CORE", "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "EvalCase", "Evaluation", "ExtractionError", "Fact", "Hit", "Hits", "LLMError", "MergeCandidate", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM",
-    "OntologyError", "OntologyImport",     "OntologyError", "OntologyImport", "PersistenceError", "Provenance", "Quarantined", "QueryError", "QueryResult", "Row", "Schema", "SchemaError", "Summary", "TripleStore", "ValidationReport", "Verification", "Violation", "import_turtle",
+    "OntologyError", "OntologyImport",     "OntologyError", "OntologyImport", "PersistenceError", "Provenance", "Quarantined", "QueryError", "QueryResult", "Row", "Schema", "SchemaError", "Suggestion", "Summary", "TripleStore", "ValidationReport", "Verification", "Violation", "import_turtle",
 ]
