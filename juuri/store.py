@@ -22,6 +22,8 @@ from .retrieve import Fact, Hit, Hits, cosine, estimate_tokens, top_seeds
 from .retrieve import _refs, _validity_note
 from .schema import Schema, SchemaError
 from .temporal import DateLike, covers, parse_as_of, parse_date
+from .validate import ValidationReport
+from .validate import validate as validate_cardinality
 from .verify import Verification
 from .verify import verify as verify_answer
 
@@ -612,6 +614,24 @@ class TripleStore:
         Proven conflicts come first. Requires a schema.
         """
         return find_conflicts(self, as_of, include_undated, relations, cross_source_only, limit)
+
+    def validate(
+        self,
+        as_of: DateLike = None,
+        include_undated: bool = True,
+        relations: Optional[Sequence[str]] = None,
+        limit: int = 1000,
+    ) -> ValidationReport:
+        """Find entities that break the schema's "min:N" / "max:N" constraints.
+
+        min: an entity of the relation's domain class (or a subclass) has
+        fewer than N distinct objects. max: more than N objects hold on the
+        same day. A fact with no dated evidence counts as holding every day,
+        and a violation that relies on one is reported with undated=True.
+        as_of: only facts valid on that day. include_undated=False ignores
+        undated facts. relations: only these relations. Requires a schema.
+        """
+        return validate_cardinality(self, as_of, include_undated, relations, limit)
 
     def evaluate(self, embedder, cases, tokens: int = 2000, count_tokens=None, **retrieve_args) -> Evaluation:
         """Score retrieval against gold cases. See juuri.evaluate for the case format.

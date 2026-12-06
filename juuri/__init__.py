@@ -11,11 +11,12 @@ from .resolve import MergeCandidate
 from .retrieve import Fact, Hit, Hits
 from .schema import Schema, SchemaError
 from .store import TripleStore
+from .validate import ValidationReport, Violation
 from .verify import Claim, Verification
 
 __version__ = "0.4.0"
 
 __all__ = [
     "CaseResult", "Chain", "Claim", "Community", "Conflict", "ConflictReport", "EvalCase", "Evaluation", "ExtractionError", "Fact", "Hit", "Hits", "LLMError", "MergeCandidate", "OllamaEmbedder", "OllamaLLM",
-    "PersistenceError", "Provenance", "QueryError", "QueryResult", "Row", "Schema", "SchemaError", "Summary", "TripleStore", "Verification",
+    "PersistenceError", "Provenance", "QueryError", "QueryResult", "Row", "Schema", "SchemaError", "Summary", "TripleStore", "ValidationReport", "Verification", "Violation",
 ]

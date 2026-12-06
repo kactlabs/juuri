@@ -27,6 +27,7 @@ v0.4: the knowledge-graph RAG loop works end to end, with temporal facts, root-c
 | Verify | Grounding check of an LLM answer against retrieved facts |
 | Evaluate | Hit rate, coverage, precision and MRR against gold answers, plus settings tuning |
 | Conflicts | Facts that contradict each other under schema constraints, with dates considered |
+| Validate | Min/max cardinality per entity, with dates considered |
 | Export | Turtle / OWL, and a one-way `networkx` graph |
 | Persist | `save()` / `load()` the whole store to one JSON file, checked on load |
 
@@ -92,7 +93,11 @@ With a schema, `add()` rejects undeclared relations and wrong subject or object 
 
 Rules (`transitive`, `symmetric`, `implies:REL`, `inverse:REL`) are validated and stored. `verify` uses `symmetric`, `inverse` and `implies`, and all of them are written to the Turtle export. `transitive` is stored and exported but not applied anywhere.
 
-Constraints (`functional`, `inverse_functional`, `exclusive:REL`) are a separate argument, `constraints=`, used by `conflicts()` (see below). `add()` does not reject facts that break them.
+Constraints (`functional`, `inverse_functional`, `exclusive:REL`, `min:N`, `max:N`) are a separate argument, `constraints=`. `conflicts()` checks the first three and `validate()` checks `min`/`max` (see below). `add()` does not reject facts that break them.
+
+`disjoint=[("Person", "Team")]` declares classes that share no entities. Subclasses count as their parent, and a pair where one class is a subclass of the other raises `SchemaError`. Each entity in juuri has exactly one type, and `merge()` already refuses to merge entities of different types, so stored data cannot break a disjointness. The declaration is exported as `owl:disjointWith`, and `schema.are_disjoint(a, b)` lets your own code check it.
+
+The target profile is OWL 2 RL, the OWL subset suited to rule-based reasoning in memory. Everything juuri exports stays inside it.
 
 **Ingest**
 
@@ -232,6 +237,24 @@ for conflict in store.conflicts():     # also: as_of, include_undated, relations
 
 Two facts conflict only if their validity periods overlap, so captaining one team until 2015 and another from 2016 is fine. If either fact has no dated evidence, the conflict is reported with `undated=True`, meaning the facts may not overlap. Each side carries its provenance, and `conflict.cross_source` is true when the two sides share no source. juuri reports conflicts but does not decide which side is right. Entity names are compared as stored, so merge variants such as `Chennai` and `Chennai, India` first.
 
+**Cardinality**
+
+```python
+schema = jr.Schema(
+    classes=["Person", "Team", "City"],
+    relations={"BORN_IN": ("Person", "City"), "CAPTAINED": ("Person", "Team")},
+    constraints={"BORN_IN": ["min:1", "max:1"],    # every Person has exactly one
+                 "CAPTAINED": "max:1"},            # at most one team at a time
+)
+report = store.validate()      # also: as_of, include_undated, relations, limit
+report.ok                      # True if nothing was found
+for v in report:
+    print(v.kind, v.entity, v.relation, v.count, v.at)
+print(report.to_context(tokens=2000))
+```
+
+Cardinality is checked in a separate pass, not on insert. A `min` cannot be judged while facts are still arriving. A `max` depends on dates: captaining CSK until 2015 and RPS from 2016 is one team at a time, so `max` counts the objects that hold on the same day and `v.at` gives the first such day. A fact with no dated evidence counts as holding every day, and a violation that relies on one has `undated=True`. `min` applies to every typed entity of the relation's domain class or its subclasses. The check is closed-world: a missing fact counts as absent, as in SHACL. In OWL, by contrast, a missing fact is only unknown. `max:0` and `max:1` are exported as `owl:maxCardinality` restrictions on the domain class. OWL 2 RL does not allow `min` or a larger `max`, so those are not exported.
+
 **Save and load**
 
 ```python
@@ -256,7 +279,7 @@ store.to_turtle("graph.ttl", base="https://data.acme.com/kg/")   # OWL 2 vocabul
 g = store.to_networkx()          # networkx.MultiDiGraph, needs: pip install juuri[networkx]
 ```
 
-The Turtle file contains the schema as an ontology (classes, subclasses, relations with domain and range, transitive, symmetric, inverse and implies rules, functional constraints), the entities, merged aliases as `owl:sameAs`, and the facts. With `include_provenance=True` (the default) each evidence record becomes an `rdf:Statement` with its source, chunk, confidence, dates and recording time, which you can query in SPARQL. The output is deterministic. There is no Turtle import. In the networkx graph each fact is an edge keyed by its predicate, with `sources`, `chunks`, `confidence`, `periods` and `provenance` attributes. Both exports are copies, and both accept `as_of`.
+The Turtle file contains the schema as an ontology (classes, subclasses, relations with domain and range, transitive, symmetric, inverse and implies rules, functional constraints, `max:0`/`max:1` restrictions, disjoint classes), the entities, merged aliases as `owl:sameAs`, and the facts. With `include_provenance=True` (the default) each evidence record becomes an `rdf:Statement` with its source, chunk, confidence, dates and recording time, which you can query in SPARQL. The output is deterministic. There is no Turtle import. In the networkx graph each fact is an edge keyed by its predicate, with `sources`, `chunks`, `confidence`, `periods` and `provenance` attributes. Both exports are copies, and both accept `as_of`.
 
 ## Limitations
 
@@ -265,7 +288,7 @@ The Turtle file contains the schema as an ontology (classes, subclasses, relatio
 - Only entities are embedded, not edges.
 - Merges and source removals rebuild the store, and `suggest_merges` compares every pair within a type, so they are slow on large graphs.
 - `verify` applies rules one step at a time. There is no rule chaining, and it ignores time, so retrieve with `as_of` first.
-- Constraints are checked on demand by `conflicts()`, and exported to OWL, but never enforced by `add()`.
+- Constraints are checked on demand by `conflicts()` and `validate()`, and exported to OWL where OWL 2 RL allows it, but never enforced by `add()`.
 - Community detection is Louvain, not Leiden, and untested on large graphs.
 - Ollama is the only built-in backend.
 

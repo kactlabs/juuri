@@ -107,6 +107,16 @@ def to_turtle(
             parent = schema.subclasses.get(cls)
             if parent:
                 pairs.append(("rdfs:subClassOf", iri("class", parent)))
+            # OWL 2 RL allows max cardinality 0 or 1 only, and no min cardinality,
+            # so other min/max constraints stay juuri-only (checked by validate()).
+            for rel in sorted(schema.relations):
+                high = schema.cardinality(rel)[1]
+                if schema.relations[rel][0] == cls and high in (0, 1):
+                    pairs.append(("rdfs:subClassOf", f"[ a owl:Restriction ; owl:onProperty {iri('rel', rel)} ; "
+                                                     f'owl:maxCardinality "{high}"^^xsd:nonNegativeInteger ]'))
+            for a, b in schema.disjoint:
+                if a == cls:
+                    pairs.append(("owl:disjointWith", iri("class", b)))
             blocks.append(_block(iri("class", cls), pairs))
         for rel in sorted(schema.relations):
             declared.add(rel)
