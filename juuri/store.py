@@ -773,14 +773,29 @@ class TripleStore:
         min_score: float = 0.0,
         as_of: DateLike = None,
         include_undated: bool = True,
+        classes: Optional[Sequence[str]] = None,
+        subclasses: bool = True,
+        weights: Optional[Mapping[str, float]] = None,
+        class_weights: Optional[Mapping[str, float]] = None,
     ) -> Hits:
         """Find seed entities by vector similarity, then expand `hops` steps.
 
-        expand: only follow these relation names (default: all).
+        expand: only follow these relation names (default: all). With a
+            schema, a relation that implies a listed one is followed too
+            ("implies:LED" on CAPTAINED means expand=["LED"] follows CAPTAINED).
         direction: "out" follows subject -> object, "in" the reverse, "both" either way.
         as_of: only use facts valid on this day (see find()).
+        classes: only seed from entities of these classes. Their subclasses
+            count too unless subclasses=False, which also stops the expand
+            widening above. Needs a schema.
+        weights / class_weights: priorities for to_context(). A hit's priority
+            is its predicate's weight times the highest class weight of its
+            subject or object (a class without a weight uses its nearest
+            ancestor's, else 1). Hits are ordered by priority, then hop, then
+            seed score, so higher-priority facts get the token budget first.
+            A weight of 0 drops the hit. No weights keeps the plain order.
         Seeds scoring below min_score are ignored. Call embed() first.
-        Triples are ordered by hop, then by seed score.
+        Without weights, triples are ordered by hop, then by seed score.
         """
         if direction not in ("out", "in", "both"):
             raise ValueError("direction must be 'out', 'in' or 'both'")
@@ -789,9 +804,30 @@ class TripleStore:
             raise ValueError("hops must be >= 0 and seeds >= 1")
         if not self._emb:
             raise ValueError("no embeddings: call embed() first")
+        for label, table in (("weights", weights), ("class_weights", class_weights)):
+            for key, value in (table or {}).items():
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                    raise ValueError(f"{label}[{key!r}] must be a number >= 0")
+        if self.schema is None and (classes is not None or class_weights):
+            raise SchemaError("classes and class_weights need a schema")
+        if self.schema is not None:
+            for name in list(classes or ()) + list(class_weights or {}):
+                if name not in self.schema.classes:
+                    raise SchemaError(f"undeclared class '{name}'")
+            for name in list(weights or {}) + list(expand or ()):
+                if name not in self.schema.relations:
+                    raise SchemaError(f"undeclared relation '{name}'")
+        pool = self._emb
+        if classes is not None:
+            wanted = set(classes)
+            if subclasses:
+                wanted = set().union(*(self.schema.descendants(c) for c in classes))
+            pool = {e: v for e, v in self._emb.items() if self._types.get(e) in wanted}
         qvec = embedder.embed([query])[0]
-        seed_list = [s for s in top_seeds(qvec, self._emb, seeds) if s[1] >= min_score]
+        seed_list = [s for s in top_seeds(qvec, pool, seeds) if s[1] >= min_score] if pool else []
         allowed = None if expand is None else set(expand)
+        if allowed is not None and self.schema is not None and subclasses:
+            allowed = set().union(*(self.schema.sub_relations(r) for r in allowed)) if allowed else allowed
 
         best: Dict[int, Tuple[int, float]] = {}  # triple id -> (hop, seed score)
         for seed, score in seed_list:
@@ -816,9 +852,12 @@ class TripleStore:
                     break
         ordered = sorted(best.items(), key=lambda kv: (kv[1][0], -kv[1][1], kv[0]))
         hits = [
-            Hit(self.get(tid), hop, score, tuple(self._prov.get(tid, [])))
+            Hit(self.get(tid), hop, score, tuple(self._prov.get(tid, [])), self._priority(tid, weights, class_weights))
             for tid, (hop, score) in ordered
         ]
+        if weights or class_weights:
+            hits = [h for h in hits if h.priority > 0]
+            hits.sort(key=lambda h: -h.priority)  # stable: equal priorities keep hop / score order
         chunks = {
             p.chunk_id: self._chunks[p.chunk_id]
             for h in hits
@@ -826,6 +865,32 @@ class TripleStore:
             if p.chunk_id in self._chunks
         }
         return Hits(query=query, seeds=seed_list, hits=hits, chunks=chunks)
+
+    def _priority(self, tid: int, weights: Optional[Mapping[str, float]], class_weights: Optional[Mapping[str, float]]) -> float:
+        """A hit's priority: predicate weight times the best class weight of its two ends."""
+        if not weights and not class_weights:
+            return 1.0
+        s, p, o = self.get(tid)
+        weight = float((weights or {}).get(p, 1.0))
+        if class_weights:
+            best = None
+            for entity in (s, o):
+                cls = self._types.get(entity)
+                while cls is not None and cls not in class_weights:
+                    cls = self.schema.subclasses.get(cls)
+                if cls is not None:
+                    best = class_weights[cls] if best is None else max(best, class_weights[cls])
+            weight *= 1.0 if best is None else float(best)
+        return weight
+
+    def instances(self, cls: str, subclasses: bool = True) -> List[str]:
+        """Entities of class `cls`, and of its subclasses unless subclasses=False. Sorted by name."""
+        schema = self._schema_for("instances")
+        wanted = schema.descendants(cls) if subclasses else ({cls} if cls in schema.classes else None)
+        if wanted is None:
+            raise SchemaError(f"undeclared class '{cls}'")
+        present = set(self.entities())
+        return sorted(e for e, t in self._types.items() if t in wanted and e in present)
 
     def _touching(self, entity: str, direction: str, as_of: Optional[str] = None, include_undated: bool = True) -> List[int]:
         term = self._terms.lookup(entity)

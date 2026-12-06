@@ -128,6 +128,19 @@ The prompt lists the class hierarchy (`Player (a kind of Person)`) and asks for 
 - Call `store.embed(embedder)` first, and again after adding facts about new entities.
 - Any object with `embed(list_of_texts) -> list_of_vectors` works as an embedder.
 
+**Ontology-aware retrieval**
+
+```python
+store.retrieve(q, embedder, classes=["Person"])            # seeds only from Person and its subclasses
+store.retrieve(q, embedder, expand=["LED"])                # also follows CAPTAINED if CAPTAINED implies LED
+store.retrieve(q, embedder, weights={"CAPTAINED": 2, "BORN_IN": 0},
+               class_weights={"Player": 1.5})              # priorities for the token budget
+store.instances("Player")                                  # Player entities, subclasses included
+```
+
+- A class always includes its subclasses. `classes=["Person"]` seeds from `Player` and `Bowler` entities too. With a schema, `expand` widens the same way to every relation that implies a listed one, directly or through a chain of `implies` rules. `subclasses=False` turns off both kinds of widening.
+- `weights` (by predicate) and `class_weights` (by class) set a priority on each hit, shown in `Hit.priority`. The priority is the predicate's weight times the highest class weight of the subject or object. A class without a weight uses its nearest ancestor's, otherwise 1. Hits are sorted by priority, then hop, then seed score, so `to_context()` spends the token budget on high-priority facts first. A weight of 0 drops the fact. Without weights, the order is unchanged.
+
 **Context**
 
 `hits.to_context(tokens=2000, passages=True, count_tokens=None)` adds facts in rank order until the budget is used, then source passages with what is left. The default token count is a rough estimate of 1 token per 4 characters. Pass `count_tokens` with a real tokenizer for exact budgets.
@@ -242,6 +255,8 @@ The LLM writes a small JSON query. juuri checks it against the schema, links ent
 {"op": "blast_radius", "entity": "Disk full",     "relation": "CAUSED_BY"}
 {"op": "paths", "source": "Login timeout", "target": "Disk full", "predicates": ["CAUSED_BY"]}
 ```
+
+Two more forms work with classes. A match can add `"types": {"?p": "Player"}`, so `?p` only binds to Player entities (subclasses included, unless `"subclasses": false`). `{"op": "instances", "class": "Team"}` lists a class's entities. The `ask()` prompt lists the class hierarchy and both forms.
 
 A term starting with `?` is a variable. Unknown keys, undeclared relations, relation variables and partial dates raise `jr.QueryError`. A name that matches no entity raises `QueryError`, and so does a name that matches several, with the candidates listed. It never guesses. There is no OR, NOT or counting. Check the output of `ask` for your own model: a wrong query that is still valid runs and returns wrong rows.
 

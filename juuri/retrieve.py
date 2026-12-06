@@ -13,12 +13,14 @@ class Hit:
 
     hop: 0 if the triple touches a seed entity, 1 if it is one step further, and so on.
     score: similarity of the seed entity that led to this triple.
+    priority: the weight from retrieve(weights=..., class_weights=...), 1.0 by default.
     """
 
     triple: Tuple[str, str, str]
     hop: int
     score: float
     provenance: Tuple[Provenance, ...]
+    priority: float = 1.0
 
 
 @dataclass(frozen=True)

@@ -411,6 +411,30 @@ class Schema:
             self.version if version is KEEP else version,
         )
 
+    def descendants(self, cls: str) -> set:
+        """`cls` and every class below it."""
+        if cls not in self.classes:
+            raise SchemaError(f"undeclared class '{cls}'")
+        return {c for c in self.classes if self.is_a(c, cls)}
+
+    def sub_relations(self, relation: str) -> set:
+        """`relation` and every relation that implies it, directly or through other "implies" rules."""
+        if relation not in self.relations:
+            raise SchemaError(f"undeclared relation '{relation}'")
+        found = {relation}
+        for name in self.relations:
+            seen, current = set(), name
+            while current not in seen:
+                seen.add(current)
+                kind, _, arg = self.rules.get(current, "").partition(":")
+                if kind != "implies":
+                    break
+                if arg == relation:
+                    found.add(name)
+                    break
+                current = arg
+        return found
+
     def is_a(self, cls: str, ancestor: str) -> bool:
         """True if cls equals ancestor or is a (transitive) subclass of it."""
         while True:
