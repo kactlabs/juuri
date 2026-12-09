@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Juuri | Knowledge graphs for RAG. Nothing else.</title>
+  <meta name="description" content="Juuri (Finnish for root) is a Python library for knowledge-graph RAG: typed triples, provenance, temporal facts, root-cause tracing and grounding checks.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+
+  <!-- ============ HEADER ============ -->
+  <header class="site-header">
+    <nav class="nav">
+      <a class="logo" href="01-home.html" aria-label="Juuri home">
+        <span class="logo-mark" aria-hidden="true"></span>
+        <span class="logo-word">juuri</span>
+      </a>
+      <ul class="nav-links">
+        <li><a href="#features">Features</a></li>
+        <li><a href="#quickstart">Quick start</a></li>
+        <li><a href="#control">Grounding</a></li>
+        <li><a href="#limits">Limitations</a></li>
+        <li><a href="https://deepwiki.com/kactlabs/juuri">Docs</a></li>
+      </ul>
+      <a class="btn btn-dark btn-sm" href="https://github.com/kactlabs/juuri">Get Juuri</a>
+    </nav>
+  </header>
+
+  <main>
+
+    <!-- ============ HERO ============ -->
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <p class="eyebrow">v0.4 &middot; pronounced &ldquo;JooRi&rdquo;, Finnish for root</p>
+      <h1>Knowledge graphs for RAG.<br>Nothing else.</h1>
+      <p class="hero-sub">Turn text into typed, cited triples. Retrieve facts by meaning and by graph, trace root causes, and check that an LLM answer is grounded.</p>
+      <div class="hero-cta">
+        <code class="pill-code">pip install juuri</code>
+        <a class="btn btn-dark" href="https://github.com/kactlabs/juuri">View on GitHub</a>
+      </div>
+      <p class="hero-note">Python &middot; Ollama backend &middot; early API, may change</p>
+
+      <!-- Product window -->
+      <div class="window" id="quickstart">
+        <div class="window-bar">
+          <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
+          <div class="tabs">
+            <span class="tab tab-active">quickstart.py</span>
+            <span class="tab">output</span>
+          </div>
+        </div>
+        <div class="window-body">
+          <pre class="code"><code><span class="k">import</span> juuri <span class="k">as</span> jr
+
+schema = jr.Schema(
+    classes=[<span class="s">"Player"</span>, <span class="s">"Team"</span>],
+    relations={
+        <span class="s">"PLAYED_FOR"</span>: (<span class="s">"Player"</span>, <span class="s">"Team"</span>),
+        <span class="s">"CAPTAINED"</span>:  (<span class="s">"Player"</span>, <span class="s">"Team"</span>),
+    },
+)
+store = jr.TripleStore(schema=schema)
+
+<span class="c"># text -&gt; triples (source, chunk, confidence, timestamp)</span>
+llm = jr.OllamaLLM(<span class="s">"qwen2.5:7b-instruct"</span>)
+store.ingest({<span class="s">"cricket.txt"</span>: <span class="s">"MS Dhoni captained Chennai Super Kings."</span>}, llm=llm)
+
+<span class="c"># embed entities, then retrieve</span>
+embedder = jr.OllamaEmbedder(<span class="s">"nomic-embed-text"</span>)
+store.embed(embedder)
+hits = store.retrieve(<span class="s">"Who led CSK?"</span>, embedder, seeds=1, hops=1)
+
+print(hits.to_context(tokens=2000))</code></pre>
+          <aside class="answer">
+            <p class="answer-label">to_context()</p>
+            <pre class="answer-text">FACTS:
+- MS Dhoni CAPTAINED Chennai Super Kings [cricket.txt#0]
+
+SOURCES:
+[cricket.txt#0] MS Dhoni captained
+Chennai Super Kings.</pre>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ FEATURES ============ -->
+    <section class="section" id="features">
+      <h2>Built for how you<br>actually retrieve</h2>
+      <p class="section-sub">The whole knowledge-graph RAG loop works end to end, from raw text to a cited, checked answer.</p>
+
+      <div class="feature-grid">
+        <article class="card card-blue">
+          <p class="card-tag">Extract</p>
+          <h3>Text in, triples out</h3>
+          <p>LLM triple extraction through Ollama, including dates when the text gives them. Triples that break the schema are dropped.</p>
+        </article>
+        <article class="card card-peach">
+          <p class="card-tag">Provenance</p>
+          <h3>Every fact cites its source</h3>
+          <p>Source, chunk ID, confidence and timestamp on every fact. The same fact from two sources keeps one triple with two records.</p>
+        </article>
+        <article class="card card-lilac">
+          <p class="card-tag">Retrieve</p>
+          <h3>Seeds, then k-hop expansion</h3>
+          <p>Vector search finds seed entities, then the graph expands by relation and direction. Context fits a token budget, with citations.</p>
+        </article>
+        <article class="card card-mint">
+          <p class="card-tag">Temporal</p>
+          <h3>Ask &ldquo;as of&rdquo; any date</h3>
+          <p>valid_from / valid_to on facts, fact history, and as_of in find, retrieve, paths, conflicts, query and exports.</p>
+        </article>
+        <article class="card card-rose">
+          <p class="card-tag">Traverse</p>
+          <h3>Root cause and blast radius</h3>
+          <p>Follow CAUSED_BY to the end of each branch, or backwards to see what a failure led to. Cycles are flagged, not hidden.</p>
+        </article>
+        <article class="card card-sand">
+          <p class="card-tag">Verify</p>
+          <h3>Grounding checks</h3>
+          <p>Each claim in an LLM answer is matched against retrieved facts, using symmetric, inverse and implies rules from the schema.</p>
+        </article>
+      </div>
+
+      <ul class="chip-list" aria-label="More capabilities">
+        <li>Schema guard</li>
+        <li>Re-ingest by source</li>
+        <li>Entity resolution</li>
+        <li>Communities</li>
+        <li>Text-to-query</li>
+        <li>Retrieval evaluation</li>
+        <li>Conflict detection</li>
+        <li>Turtle / OWL export</li>
+        <li>networkx export</li>
+        <li>save() / load()</li>
+      </ul>
+    </section>
+
+    <!-- ============ CONTROL (privacy-style toggles) ============ -->
+    <section class="section section-control" id="control">
+      <div class="control-wrap">
+        <div class="control-copy">
+          <h2>Grounded first<br><span class="muted">with you in control</span></h2>
+          <p>Juuri never guesses. A date it cannot read is skipped. A query name that matches several entities raises an error with the candidates listed. A damaged save file raises PersistenceError instead of being repaired.</p>
+          <p>Saves are JSON, not pickle, so loading a file cannot run code. Writes are atomic, and new files are readable by their owner only.</p>
+        </div>
+
+        <div class="toggle-panel" role="list">
+          <div class="toggle-row" role="listitem"><span>Schema guard</span><span class="toggle on">On</span></div>
+          <div class="toggle-row" role="listitem"><span>Provenance on every fact</span><span class="toggle on">On</span></div>
+          <div class="toggle-row" role="listitem"><span>Temporal validity</span><span class="toggle on">On</span></div>
+          <div class="toggle-row" role="listitem"><span>Guessing entity names</span><span class="toggle off">Off</span></div>
+          <div class="toggle-row" role="listitem"><span>LLM writes code</span><span class="toggle off">Off</span></div>
+          <div class="toggle-row" role="listitem"><span>Pickle on load</span><span class="toggle off">Off</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ ASK ============ -->
+    <section class="section">
+      <h2>Ask in plain words</h2>
+      <p class="section-sub">The LLM writes a small JSON query. Juuri checks it against the schema, links names to real entities, and runs it.</p>
+      <div class="split">
+        <div class="bubble bubble-q">Which team did Dhoni captain in 2016?</div>
+        <pre class="bubble bubble-a"><code>{"op": "match",
+ "patterns": [{"subject": "Dhoni",
+               "predicate": "CAPTAINED",
+               "object": "?team"}],
+ "as_of": "2016-06-01"}
+
+?team = RPS  [valid 2016 to 2017]</code></pre>
+      </div>
+    </section>
+
+    <!-- ============ LIMITATIONS ============ -->
+    <section class="section" id="limits">
+      <h2>Honest about the edges</h2>
+      <div class="limits">
+        <p>The store lives in memory. save() and load() write the whole file.</p>
+        <p>Vector search compares against every entity. There is no ANN index.</p>
+        <p>Only entities are embedded, not edges.</p>
+        <p>verify applies rules one step at a time and ignores time.</p>
+        <p>Constraints are checked by conflicts(), never enforced by add().</p>
+        <p>Communities use Louvain, not Leiden. Ollama is the only built-in backend.</p>
+      </div>
+    </section>
+
+    <!-- ============ CTA ============ -->
+    <section class="cta">
+      <div class="hero-glow hero-glow-low" aria-hidden="true"></div>
+      <h2>Ready for a better root?</h2>
+      <div class="hero-cta">
+        <code class="pill-code">pip install juuri</code>
+        <a class="btn btn-dark" href="https://deepwiki.com/kactlabs/juuri">Read the docs</a>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ============ FOOTER ============ -->
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <a class="logo" href="01-home.html">
+        <span class="logo-mark" aria-hidden="true"></span>
+        <span class="logo-word">juuri</span>
+      </a>
+      <ul class="footer-links">
+        <li><a href="https://github.com/kactlabs/juuri">GitHub</a></li>
+        <li><a href="https://deepwiki.com/kactlabs/juuri">DeepWiki</a></li>
+        <li><a href="https://pypi.org/project/juuri/">PyPI</a></li>
+      </ul>
+      <p class="copyright">Built by kactlabs</p>
+    </div>
+  </footer>
+
+</body>
+</html>
