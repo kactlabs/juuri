@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
 Phase 2: the ontology layer (see `juuri-phase2-ontology.md`).
 
 ### Added
@@ -108,5 +110,6 @@ Phase 2: the ontology layer (see `juuri-phase2-ontology.md`).
 - LLM triple extraction through Ollama.
 - Vector search for seed entities with k-hop expansion, and token-budgeted cited context.
 
-[Unreleased]: https://github.com/kactlabs/juuri/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/kactlabs/juuri/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/kactlabs/juuri/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/kactlabs/juuri/releases/tag/v0.4.0

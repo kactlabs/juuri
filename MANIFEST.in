@@ -1,0 +1,2 @@
+prune tests
+global-exclude conftest.py test_*.py

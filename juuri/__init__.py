@@ -26,7 +26,7 @@ from .store import ModuleUnload, TripleStore
 from .validate import ValidationReport, Violation
 from .verify import Claim, Verification
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "CORE", "CaseResult", "Chain", "Claim", "Class", "Community", "Conflict", "ConflictReport", "Derivation", "DisjointClassError", "DomainError", "EvalCase", "Evaluation", "Explanation", "ExtractionError", "Fact", "Hit", "Hits", "InferenceStats", "LLMError", "LinkCandidate", "LinkReview", "Linker", "Membership", "MergeCandidate", "MissingTypeError", "Module", "ModuleUnload", "OllamaEmbedder", "OllamaLLM", "Ontology", "OntologyError", "OntologyImport", "PersistenceError", "Provenance", "Quarantined", "QueryError", "QueryResult", "RangeError", "Relation", "Row", "Schema", "SchemaBuilder", "SchemaError", "SchemaViolation", "ShaclImport", "SparqlError", "Suggestion", "Summary", "TripleStore", "TypeConflictError", "UndeclaredClassError", "UndeclaredRelationError", "ValidationReport", "Verification", "Violation", "import_shacl", "import_turtle",
