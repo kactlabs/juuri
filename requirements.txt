@@ -3,3 +3,4 @@ twine
 networkx
 rdflib
 pytest
+packaging>=24.2

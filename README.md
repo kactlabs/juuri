@@ -8,7 +8,7 @@ pip install juuri
 
 ## Status
 
-v0.4: the knowledge-graph RAG loop works end to end, with temporal facts, root-cause tracing, grounding checks, entity resolution, community summaries, text-to-query, retrieval evaluation, conflict detection, exports and saving to disk. The API is early and may change.
+v0.5: the knowledge-graph RAG loop works end to end, with temporal facts, root-cause tracing, grounding checks, entity resolution, community summaries, text-to-query, retrieval evaluation, conflict detection, exports and saving to disk. The ontology layer now drives extraction, validation, reasoning and retrieval: guided extraction, a quarantine for triples that break the schema, ontology learning, entity linking, rule inference with explanations, class modules, Turtle/SHACL interop and a SPARQL subset. The API is early and may change.
 
 | Step | What you get |
 |---|---|
