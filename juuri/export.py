@@ -27,9 +27,10 @@ _PREFIXES = (
     ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
     ("owl", "http://www.w3.org/2002/07/owl#"),
     ("xsd", "http://www.w3.org/2001/XMLSchema#"),
+    ("skos", "http://www.w3.org/2004/02/skos/core#"),
 )
 
-_PROVENANCE_PROPERTIES = ("source", "chunk", "confidence", "validFrom", "validTo", "recordedAt")
+_PROVENANCE_PROPERTIES = ("source", "chunk", "confidence", "validFrom", "validTo", "recordedAt", "schemaVersion")
 
 
 def _literal(text: str) -> str:
@@ -82,6 +83,7 @@ def to_turtle(
     include_provenance: bool = True,
     as_of: DateLike = None,
     include_undated: bool = True,
+    include_inferred: bool = False,
 ) -> str:
     """Export the store as Turtle. See TripleStore.to_turtle()."""
     if not isinstance(base, str) or not _BASE.match(base):
@@ -91,22 +93,38 @@ def to_turtle(
         return f"<{base}{kind}/{quote(name, safe='')}>"
 
     schema = store.schema
-    triples = sorted(store.find(as_of=as_of, include_undated=include_undated))
+    triples = sorted(store.find(as_of=as_of, include_undated=include_undated, inferred=include_inferred))
     entities = sorted({t[0] for t in triples} | {t[2] for t in triples})
     used_relations = sorted({t[1] for t in triples})
 
     blocks: List[str] = [
         "\n".join(f"@prefix {name}: <{uri}> ." for name, uri in _PREFIXES) + f"\n@prefix juuri: <{base}vocab/> .",
-        _block(f"<{base}>", [("a", "owl:Ontology"), ("rdfs:comment", _literal("Exported from juuri."))]),
+        _block(f"<{base}>", [("a", "owl:Ontology"), ("rdfs:comment", _literal("Exported from juuri."))]
+               + ([("owl:versionInfo", _literal(schema.version))] if schema is not None and schema.version else [])),
     ]
 
     declared = set()
+    if schema is not None and any(
+        c.startswith("min:") or (c.startswith("max:") and int(c[4:]) > 1)
+        for items in schema.constraints.values() for c in items
+    ):
+        blocks.append(_block("juuri:cardinality", [("a", "owl:AnnotationProperty")]))
     if schema is not None:
         for cls in sorted(schema.classes):
             pairs = [("a", "owl:Class"), ("rdfs:label", _literal(cls))]
             parent = schema.subclasses.get(cls)
             if parent:
                 pairs.append(("rdfs:subClassOf", iri("class", parent)))
+            # OWL 2 RL allows max cardinality 0 or 1 only, and no min cardinality,
+            # so other min/max constraints stay juuri-only (checked by validate()).
+            for rel in sorted(schema.relations):
+                high = schema.cardinality(rel)[1]
+                if schema.relations[rel][0] == cls and high in (0, 1):
+                    pairs.append(("rdfs:subClassOf", f"[ a owl:Restriction ; owl:onProperty {iri('rel', rel)} ; "
+                                                     f'owl:maxCardinality "{high}"^^xsd:nonNegativeInteger ]'))
+            for a, b in schema.disjoint:
+                if a == cls:
+                    pairs.append(("owl:disjointWith", iri("class", b)))
             blocks.append(_block(iri("class", cls), pairs))
         for rel in sorted(schema.relations):
             declared.add(rel)
@@ -129,6 +147,11 @@ def to_turtle(
                     types.append("owl:InverseFunctionalProperty")
                 elif constraint.startswith("exclusive:"):
                     extra.append(("owl:propertyDisjointWith", iri("rel", constraint.split(":", 1)[1])))
+            # min and max above 1 are outside OWL 2 RL, so they go in an annotation import_turtle() reads back.
+            for constraint in schema.constraints.get(rel, ()):
+                kind, _, arg = constraint.partition(":")
+                if kind == "min" or (kind == "max" and int(arg) > 1):
+                    extra.append(("juuri:cardinality", _literal(constraint)))
             pairs = [("a", ", ".join(types)), ("rdfs:label", _literal(rel)),
                      ("rdfs:domain", iri("class", domain)), ("rdfs:range", iri("class", rng))] + extra
             blocks.append(_block(iri("rel", rel), pairs))
@@ -143,7 +166,9 @@ def to_turtle(
     for name in entities:
         cls = store.type_of(name)
         types = ["owl:NamedIndividual"] + ([iri("class", cls)] if cls else [])
-        blocks.append(_block(iri("entity", name), [("a", ", ".join(types)), ("rdfs:label", _literal(name))]))
+        pairs = [("a", ", ".join(types)), ("rdfs:label", _literal(name))]
+        pairs += [("skos:altLabel", _literal(alias)) for alias in store.aliases(name) if alias != name]
+        blocks.append(_block(iri("entity", name), pairs))
 
     exported = set(entities)
     for alias, canonical in sorted(set(store._aliases.values())):
@@ -158,6 +183,8 @@ def to_turtle(
     if include_provenance:
         for s, p, o in triples:
             for rec in store.provenance(s, p, o):
+                if rec.inferred:
+                    continue  # an inferred triple has no evidence to describe
                 pairs = [("a", "rdf:Statement"), ("rdf:subject", iri("entity", s)),
                          ("rdf:predicate", iri("rel", p)), ("rdf:object", iri("entity", o))]
                 if rec.source:
@@ -171,6 +198,8 @@ def to_turtle(
                 if rec.valid_to:
                     pairs.append(("juuri:validTo", f'"{rec.valid_to}"^^xsd:date'))
                 pairs.append(("juuri:recordedAt", _datetime_literal(rec.timestamp)))
+                if rec.schema_version:
+                    pairs.append(("juuri:schemaVersion", _literal(rec.schema_version)))
                 blocks.append(_block("[]", pairs))
 
     text = "\n\n".join(blocks) + "\n"
@@ -179,7 +208,7 @@ def to_turtle(
     return text
 
 
-def to_networkx(store, as_of: DateLike = None, include_undated: bool = True):
+def to_networkx(store, as_of: DateLike = None, include_undated: bool = True, include_inferred: bool = False):
     """Export the store as a networkx.MultiDiGraph. See TripleStore.to_networkx()."""
     try:
         import networkx as nx
@@ -187,8 +216,9 @@ def to_networkx(store, as_of: DateLike = None, include_undated: bool = True):
         raise ImportError("to_networkx() needs networkx: pip install networkx") from exc
 
     graph = nx.MultiDiGraph()
-    for s, p, o in sorted(store.find(as_of=as_of, include_undated=include_undated)):
+    for s, p, o in sorted(store.find(as_of=as_of, include_undated=include_undated, inferred=include_inferred)):
         records = store.provenance(s, p, o)
+        inferred = bool(records) and all(r.inferred for r in records)
         confidences = [r.confidence for r in records if r.confidence is not None]
         for name in (s, o):
             if name not in graph:
@@ -204,5 +234,6 @@ def to_networkx(store, as_of: DateLike = None, include_undated: bool = True):
                 key=lambda period: (period[0] or "", period[1] or "9999-12-31"),
             ),
             provenance=tuple(records),
+            inferred=inferred,
         )
     return graph

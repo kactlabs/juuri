@@ -13,12 +13,14 @@ class Hit:
 
     hop: 0 if the triple touches a seed entity, 1 if it is one step further, and so on.
     score: similarity of the seed entity that led to this triple.
+    priority: the weight from retrieve(weights=..., class_weights=...), 1.0 by default.
     """
 
     triple: Tuple[str, str, str]
     hop: int
     score: float
     provenance: Tuple[Provenance, ...]
+    priority: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,7 @@ class Hits:
     seeds: List[Tuple[str, float]]
     hits: List[Hit] = field(default_factory=list)
     chunks: Dict[str, str] = field(default_factory=dict)
+    as_of: Optional[str] = None  # the day retrieve() was limited to, used by verify() explanations
 
     def __iter__(self):
         return iter(self.hits)
@@ -128,7 +131,7 @@ def _validity_note(provenance) -> str:
 def _refs(hit: "Hit") -> List[str]:
     refs: List[str] = []
     for p in hit.provenance:
-        ref = p.chunk_id or p.source
+        ref = "inferred" if p.inferred else p.chunk_id or p.source
         if ref and ref not in refs:
             refs.append(ref)
     return refs or ["no source"]

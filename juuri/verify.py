@@ -4,9 +4,10 @@ import json
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from .explain import Explanation
 from .extract import ExtractionError, load_prompt
 from .provenance import Provenance
-from .retrieve import Hits
+from .retrieve import Hit, Hits, _refs
 from .schema import Schema
 
 SUPPORTED = "supported"
@@ -26,6 +27,13 @@ class Claim:
       unchecked   the claim uses a relation the schema does not declare, so it cannot be checked.
     support: the retrieved triple that backs the claim, if any.
     via: how it matches: "exact", "symmetric", "inverse:REL" or "implies:REL".
+    explanation: for a supported claim, the chain from the claim down to
+        stated facts: the rule that matched it to `support` (if not exact),
+        then how `support` itself was inferred, if it was. None when no
+        store was given, or the support is no longer in the store.
+    provenance: the evidence for the claim. With an explanation, the
+        stated facts' records at the bottom of the chain. Otherwise the
+        support's own records.
     """
 
     subject: str
@@ -35,6 +43,16 @@ class Claim:
     support: Optional[Tuple[str, str, str]] = None
     via: Optional[str] = None
     provenance: Tuple[Provenance, ...] = ()
+    explanation: Optional[Explanation] = None
+
+    def to_context(self) -> str:
+        head = f"{self.status.upper()}: {self.subject} {self.predicate} {self.object}"
+        if self.status != SUPPORTED:
+            return head + (" (relation not in the schema)" if self.status == UNCHECKED else "")
+        if self.explanation is not None:
+            return head + "\n" + self.explanation.to_context(1)
+        refs = ", ".join(_refs(Hit(self.support, 0, 0.0, self.provenance)))
+        return f"{head}\n  - {' '.join(self.support)} [{refs}]"
 
 
 @dataclass
@@ -64,6 +82,10 @@ class Verification:
         if not self.claims:
             return None
         return len(self.supported) / len(self.claims)
+
+    def to_context(self) -> str:
+        """Every claim with its status, and for supported ones the cited chain behind it."""
+        return "\n".join(c.to_context() for c in self.claims)
 
 
 def _norm(text: str) -> str:
@@ -109,8 +131,11 @@ def _match(claim, hit_triple, schema: Schema) -> Optional[str]:
     return None
 
 
-def verify(answer: str, hits: Hits, llm, schema: Schema, canon=None) -> Verification:
+def verify(answer: str, hits: Hits, llm, schema: Schema, canon=None, explain=None) -> Verification:
     """Extract claims from `answer` with `llm` and check each against `hits`.
+
+    explain: a function from a triple to its Explanation (TripleStore passes
+    one), or None to skip explanations.
 
     Raises ExtractionError if the LLM output cannot be parsed, so a failed
     check is never reported as "no claims".
@@ -135,7 +160,17 @@ def verify(answer: str, hits: Hits, llm, schema: Schema, canon=None) -> Verifica
                     break
         if found:
             hit, via = found
-            results.append(Claim(s, p, o, SUPPORTED, hit.triple, via, hit.provenance))
+            explanation = None
+            if explain is not None:
+                base = explain(hit.triple)
+                if base is not None and via == "exact":
+                    explanation = base
+                elif base is not None:
+                    rule = via.partition(":")[0]
+                    claim = (canon(s) if canon else s, p, canon(o) if canon else o)
+                    explanation = Explanation(claim, False, (), rule, hit.triple[1], (base,))
+            provenance = explanation.evidence() if explanation is not None else hit.provenance
+            results.append(Claim(s, p, o, SUPPORTED, hit.triple, via, provenance, explanation))
         else:
             results.append(Claim(s, p, o, UNSUPPORTED))
     return Verification(results)

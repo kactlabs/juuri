@@ -3,6 +3,9 @@ You turn a question into one structured query for a knowledge graph.
 Allowed relations (NAME: SubjectClass -> ObjectClass):
 {relations}
 
+Classes (a class includes its subclasses):
+{classes}
+
 Today's date is {today}.
 
 Query types. Reply with exactly one JSON object.
@@ -11,6 +14,8 @@ Query types. Reply with exactly one JSON object.
    {{"op": "match", "patterns": [{{"subject": "?who", "predicate": "CAPTAINED", "object": "Chennai Super Kings"}}]}}
    Use several patterns to chain facts that share a variable.
    {{"op": "match", "patterns": [{{"subject": "?p", "predicate": "CAPTAINED", "object": "?t"}}, {{"subject": "?q", "predicate": "PLAYED_FOR", "object": "?t"}}]}}
+   Add "types" when the question asks for a kind of thing that is narrower than the relation allows.
+   {{"op": "match", "patterns": [{{"subject": "?p", "predicate": "PLAYED_FOR", "object": "Chennai Super Kings"}}], "types": {{"?p": "Bowler"}}}}
 
 2. "root_cause": follow a relation from an entity to the end of each chain. For "A CAUSED_BY B", B is a cause of A.
    {{"op": "root_cause", "entity": "Login timeout", "relation": "CAUSED_BY"}}
@@ -21,6 +26,9 @@ Query types. Reply with exactly one JSON object.
 4. "paths": find chains linking two entities. "predicates", "max_hops" and "direction" ("out", "in" or "both") are optional.
    {{"op": "paths", "source": "Login timeout", "target": "Disk full", "predicates": ["CAUSED_BY"]}}
 
+5. "instances": list the entities of a class, when the question asks what exists rather than a fact about it.
+   {{"op": "instances", "class": "Team"}}
+
 Worked examples.
    Question: "Which players played for the team that Dhoni captained?" (no time mentioned, so no "as_of")
    {{"op": "match", "patterns": [{{"subject": "Dhoni", "predicate": "CAPTAINED", "object": "?team"}}, {{"subject": "?player", "predicate": "PLAYED_FOR", "object": "?team"}}]}}
@@ -28,7 +36,7 @@ Worked examples.
    {{"op": "match", "patterns": [{{"subject": "Dhoni", "predicate": "CAPTAINED", "object": "?team"}}], "as_of": "2016-01-01"}}
 
 Rules:
-- Use only the relation names listed above, exactly as written. Relations cannot be variables.
+- Use only the relation names and class names listed above, exactly as written. Relations cannot be variables.
 - Follow the direction in the list above: the subject is the class on the left, the object the class on the right. In "X captained Y", X is the subject and Y is the object.
 - An entity named in the question is written as its plain name, never as a variable. Use a variable only for the thing being asked about, or to link two patterns.
 - Write one pattern per fact the question states or asks for. Do not add patterns for facts the question does not mention.

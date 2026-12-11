@@ -7,8 +7,12 @@ Query format (a JSON object):
   {"op": "root_cause", "entity": "Login timeout", "relation": "CAUSED_BY", "max_hops": 10}
   {"op": "blast_radius", "entity": "Disk full", "relation": "CAUSED_BY"}
   {"op": "paths", "source": "A", "target": "D", "predicates": ["CAUSED_BY"], "max_hops": 4, "direction": "out"}
+  {"op": "instances", "class": "Team", "limit": 50}
 
 A term starting with "?" in a match pattern is a variable. "as_of" is optional on every op.
+A match may add "types": {"?p": "Person"}, so ?p only binds to entities of that class. A class
+always includes its subclasses unless "subclasses": false. instances lists a class's entities.
+Both also count temporal memberships (TripleStore.add_membership) that hold on "as_of".
 """
 
 import json
@@ -33,7 +37,8 @@ MAX_INTERMEDIATE = 10000
 _VAR = re.compile(r"^\?[A-Za-z_]\w*$")
 _DIRECTIONS = ("out", "in", "both")
 _KEYS = {
-    "match": {"op", "patterns", "as_of", "limit"},
+    "match": {"op", "patterns", "as_of", "limit", "types", "subclasses"},
+    "instances": {"op", "class", "subclasses", "limit", "as_of"},
     "root_cause": {"op", "entity", "relation", "max_hops", "as_of"},
     "blast_radius": {"op", "entity", "relation", "max_hops", "as_of"},
     "paths": {"op", "source", "target", "predicates", "max_hops", "direction", "as_of"},
@@ -99,6 +104,25 @@ class QueryResult:
                     facts.append(line)
         if facts:
             parts.append("\n".join(["QUERY RESULT:", *facts]))
+        members = [r.bindings["?entity"] for r in self.rows if not r.triples and "?entity" in r.bindings]
+        if members:
+            lines = [f"INSTANCES OF {self.query.get('class')}:"]
+            for name in members:
+                if used + count(f"- {name}") <= tokens:
+                    used += count(f"- {name}")
+                    lines.append(f"- {name}")
+            if len(lines) > 1:
+                parts.append("\n".join(lines))
+        loose = [r.bindings for r in self.rows if not r.triples and "?entity" not in r.bindings and r.bindings]
+        if loose:
+            lines = ["RESULTS:"]
+            for bindings in loose:
+                line = "- " + ", ".join(f"{k}={v}" for k, v in sorted(bindings.items()))
+                if used + count(line) <= tokens:
+                    used += count(line)
+                    lines.append(line)
+            if len(lines) > 1:
+                parts.append("\n".join(lines))
         for i, chain in enumerate(self.chains, 1):
             text = chain.to_context(f"CHAIN {i}")
             if used + count(text) <= tokens:
@@ -115,7 +139,10 @@ def build_prompt(question: str, schema: Schema, today: str) -> str:
     relations = "\n".join(
         f"- {name}: {dom} -> {rng}" for name, (dom, rng) in sorted(schema.relations.items())
     )
-    return load_prompt("query").format(relations=relations, today=today, question=question)
+    classes = "\n".join(
+        f"- {c} (a kind of {schema.subclasses[c]})" if c in schema.subclasses else f"- {c}" for c in sorted(schema.classes)
+    )
+    return load_prompt("query").format(relations=relations, classes=classes, today=today, question=question)
 
 
 def parse_query(raw: str) -> Dict[str, Any]:
@@ -156,6 +183,23 @@ def _relation(name: Any, schema: Optional[Schema]) -> str:
     return name
 
 
+def _bool(spec: Dict[str, Any], key: str, default: bool) -> bool:
+    value = spec.get(key, default)
+    if not isinstance(value, bool):
+        raise QueryError(f"'{key}' must be true or false")
+    return value
+
+
+def _class(name: Any, schema: Optional[Schema]) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise QueryError("class names must be non-empty strings")
+    if schema is None:
+        raise QueryError("class queries need a schema")
+    if name not in schema.classes:
+        raise QueryError(f"undeclared class '{name}'")
+    return name
+
+
 def validate_query(spec: Dict[str, Any], schema: Optional[Schema]) -> Dict[str, Any]:
     """Check a query against the format and schema, and return a cleaned copy.
 
@@ -191,6 +235,20 @@ def validate_query(spec: Dict[str, Any], schema: Optional[Schema]) -> Dict[str, 
                 pat = {**pat, key: term}
             clean.append({"subject": pat["subject"], "predicate": _relation(pat["predicate"], schema), "object": pat["object"]})
         out["patterns"] = clean
+        out["limit"] = _int(spec, "limit", 50, 1, MAX_LIMIT)
+        out["subclasses"] = _bool(spec, "subclasses", True)
+        types = spec.get("types", {})
+        if not isinstance(types, dict):
+            raise QueryError("'types' must map variables to class names")
+        used = {t for pat in clean for t in (pat["subject"], pat["object"]) if is_var(t)}
+        for var, cls in types.items():
+            if var not in used:
+                raise QueryError(f"'types' names '{var}', which is not a variable in the patterns")
+            _class(cls, schema)
+        out["types"] = dict(types)
+    elif op == "instances":
+        out["class"] = _class(spec.get("class"), schema)
+        out["subclasses"] = _bool(spec, "subclasses", True)
         out["limit"] = _int(spec, "limit", 50, 1, MAX_LIMIT)
     elif op in ("root_cause", "blast_radius"):
         out["entity"] = _text(spec, "entity")
@@ -247,6 +305,10 @@ def run_query(store, spec: Any) -> QueryResult:
     op = query["op"]
     if op == "match":
         _run_match(store, query, result)
+    elif op == "instances":
+        entities = store.instances(query["class"], query["subclasses"], as_of)
+        result.truncated = len(entities) > query["limit"]
+        result.rows = [Row({"?entity": e}, (), ()) for e in entities[: query["limit"]]]
     elif op in ("root_cause", "blast_radius"):
         query["entity"] = link_entity(store, query["entity"])
         fn = store.root_cause if op == "root_cause" else store.blast_radius
@@ -273,6 +335,14 @@ def _run_match(store, query: Dict[str, Any], result: QueryResult) -> None:
         patterns.append((s, pat["predicate"], o))
     query["patterns"] = [{"subject": s, "predicate": p, "object": o} for s, p, o in patterns]
 
+    schema = store.schema
+    allowed: Dict[str, set] = {}
+    for var, cls in query.get("types", {}).items():
+        allowed[var] = schema.descendants(cls) if query["subclasses"] else {cls}
+
+    def fits(var: str, entity: str) -> bool:
+        return var not in allowed or store._member_of(entity, allowed[var], as_of)
+
     rows: List[Tuple[Dict[str, str], Tuple[Triple, ...]]] = [({}, ())]
     bound: set = set()
     remaining = list(patterns)
@@ -292,6 +362,8 @@ def _run_match(store, query: Dict[str, Any], result: QueryResult) -> None:
                 if is_var(s_term) and new.setdefault(s_term, triple[0]) != triple[0]:
                     continue
                 if is_var(o_term) and new.setdefault(o_term, triple[2]) != triple[2]:
+                    continue
+                if not (fits(s_term, triple[0]) and fits(o_term, triple[2])):
                     continue
                 nxt.append((new, triples + (triple,)))
                 if len(nxt) > MAX_INTERMEDIATE:

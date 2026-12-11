@@ -1,12 +1,14 @@
 You extract knowledge graph triples from text.
 
-Allowed entity classes: {classes}
+Allowed entity classes (a class can be used wherever its parent class is allowed):
+{classes}
 
 Allowed relations (NAME: SubjectClass -> ObjectClass):
 {relations}
 
 Rules:
 - Use only the relation names and classes listed above.
+- Give each entity the most specific class that fits it.
 - Extract only facts stated in the text. Do not guess.
 - Use the exact entity names as written in the text.
 - Extract every fact in the text that fits the schema, not just the first one.
@@ -14,6 +16,7 @@ Rules:
 - "confidence" is a number between 0 and 1.
 - If the text says when a fact was true, add "valid_from" and/or "valid_to" as "YYYY", "YYYY-MM" or "YYYY-MM-DD". Use "valid_from" for when it started and "valid_to" for when it ended. Leave a key out when the text gives no date for it. Never guess a date.
 - If the text has no facts that fit the schema, reply with {{"triples": []}}.
+{extra_rules}
 
 Text:
 {text}

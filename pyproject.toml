@@ -17,8 +17,12 @@ keywords = ["knowledge graph", "rag", "llm", "triples", "ontology"]
 Homepage = "https://github.com/kactlabs/juuri"
 Source = "https://github.com/kactlabs/juuri"
 
+[project.scripts]
+juuri = "juuri.cli:main"
+
 [project.optional-dependencies]
 networkx = ["networkx"]
+rdf = ["rdflib"]
 
 [tool.setuptools]
 packages = ["juuri"]
