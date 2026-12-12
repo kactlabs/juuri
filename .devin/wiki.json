@@ -1,0 +1,291 @@
+{
+  "repo_notes": [
+    {
+      "content": ""
+    }
+  ],
+  "pages": [
+    {
+      "title": "Overview",
+      "purpose": "What juuri is: an in-memory knowledge-graph library for RAG. High-level architecture, module map, links to child pages.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Getting Started & Installation",
+      "purpose": "Install via pyproject/requirements, Python version, optional networkx extra, Ollama setup, a minimal end-to-end example.",
+      "parent": "Overview",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Public API Surface",
+      "purpose": "Exports in juuri/__init__.py: classes, errors, version, and which module each comes from.",
+      "parent": "Overview",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Core Data Model & Storage",
+      "purpose": "Overview of TripleStore, interning, indexes, schema and provenance; links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "TripleStore Internals",
+      "purpose": "Interner, columnar arrays, inverted indexes, add/find, candidate selection, canonicalization, aliases, merge.",
+      "parent": "Core Data Model & Storage",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Schema & Ontology",
+      "purpose": "Schema classes, relations with domain/range, subclasses, rules (transitive/symmetric/implies/inverse), constraints, check().",
+      "parent": "Core Data Model & Storage",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Provenance & Temporal Facts",
+      "purpose": "Provenance records, sources, chunk ids, confidence, valid_from/valid_to, as_of filtering, history, temporal parsing helpers.",
+      "parent": "Core Data Model & Storage",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Persistence (save/load)",
+      "purpose": "persist.py dump/write/read/restore, atomic writes, gzip, base64 embeddings, validation and PersistenceError.",
+      "parent": "Core Data Model & Storage",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Ingestion & LLM Integration",
+      "purpose": "How text becomes triples: LLM backends, extraction prompts, ingest pipeline. Links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "LLM & Embedder Backends",
+      "purpose": "OllamaLLM, OllamaEmbedder, the complete()/embed() duck-typed protocols, LLMError handling.",
+      "parent": "Ingestion & LLM Integration",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Triple Extraction Pipeline",
+      "purpose": "Chunking, extract.py parsing, confidence thresholds, schema filtering, source replacement semantics in store.ingest.",
+      "parent": "Ingestion & LLM Integration",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Prompt Templates",
+      "purpose": "The prompts/*.txt files (extract, query, claims, community), load_prompt, packaging as package-data, output contracts.",
+      "parent": "Ingestion & LLM Integration",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Retrieval, Query & Reasoning",
+      "purpose": "Overview of the read paths: hybrid retrieval, structured queries, graph traversal, communities. Links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Hybrid Retrieval & Context Building",
+      "purpose": "Vector seeds, cosine, k-hop expansion, Hit/Hits/Fact, token-budgeted to_context with citations and passages.",
+      "parent": "Retrieval, Query & Reasoning",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Structured Query Engine & Text-to-Query",
+      "purpose": "Query spec ops (match/root_cause/blast_radius/paths), validation, entity linking, run_query, QueryResult, store.ask.",
+      "parent": "Retrieval, Query & Reasoning",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Graph Traversal: Paths, Root Cause, Blast Radius",
+      "purpose": "paths.py Chain structure, cycle detection, truncation, chains/root_cause/blast_radius semantics.",
+      "parent": "Retrieval, Query & Reasoning",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Communities & Global Context",
+      "purpose": "Louvain implementation, component splitting, Community/Summary, LLM summarization caching, global_context.",
+      "parent": "Retrieval, Query & Reasoning",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Quality: Verification, Conflicts, Resolution, Evaluation",
+      "purpose": "Overview of correctness-oriented subsystems; links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Answer Verification (Claims Grounding)",
+      "purpose": "verify(), claim extraction, Claim/Verification statuses, rule-based matching (exact/symmetric/inverse/implies), score.",
+      "parent": "Quality: Verification, Conflicts, Resolution, Evaluation",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Entity Resolution & Merging",
+      "purpose": "resolve.py name_score, MergeCandidate, suggest_merges, merge, resolve_entities, embedding-based matching, aliases.",
+      "parent": "Quality: Verification, Conflicts, Resolution, Evaluation",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Conflict Detection",
+      "purpose": "find_conflicts, functional/inverse_functional/exclusive constraints, period overlap, undated and cross-source conflicts, ConflictReport.",
+      "parent": "Quality: Verification, Conflicts, Resolution, Evaluation",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Evaluation & Tuning",
+      "purpose": "EvalCase/CaseResult/Evaluation, hit rate, coverage, precision, MRR, store.evaluate and parameter grid tuning.",
+      "parent": "Quality: Verification, Conflicts, Resolution, Evaluation",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Export & Interoperability",
+      "purpose": "Overview of exporting graph state to external formats; links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "RDF/Turtle & OWL Export",
+      "purpose": "to_turtle: IRIs, namespaces, ontology/schema mapping, reified provenance, literal escaping.",
+      "parent": "Export & Interoperability",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "NetworkX Export",
+      "purpose": "to_networkx MultiDiGraph node/edge attributes, optional dependency handling.",
+      "parent": "Export & Interoperability",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Project Conventions & Tooling",
+      "purpose": "Overview of repo conventions, packaging, and AI-assistant steering docs; links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Kiro Steering Rules",
+      "purpose": "The .kiro/steering/*.md rule files (always, code-validator, vulture, prs, python-environment, converters, makers) and how they shape contributions; .kiro/specs and .ant notes.",
+      "parent": "Project Conventions & Tooling",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Packaging & Release",
+      "purpose": "pyproject.toml metadata, setuptools config, package-data prompts, requirements.txt, MIT license, versioning.",
+      "parent": "Project Conventions & Tooling",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Glossary",
+      "purpose": "Definitions of juuri-specific terms: triple, interner, provenance, chunk, hop, seed, as_of, undated fact, Chain, Community, signature, MergeCandidate, claim status, functional/inverse_functional/exclusive, implies/inverse rules, blast radius, root cause, global context, Turtle, MultiDiGraph, EvalCase, MRR, re-ingest, token budget — each with file/function pointers.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    }
+  ]
+}

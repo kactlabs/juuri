@@ -2,6 +2,8 @@
 
 **Juuri** (pronounced "JooRi", Finnish for *root*): Knowledge Graphs for RAG. Nothing else.
 
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kactlabs/juuri)
+
 ```
 pip install juuri
 ```
