@@ -7,7 +7,7 @@
   "pages": [
     {
       "title": "Overview",
-      "purpose": "What juuri is: an in-memory knowledge-graph library for RAG. High-level architecture, module map, links to child pages.",
+      "purpose": "What juuri is (v0.5): an in-memory knowledge-graph library for RAG with an ontology layer that drives extraction, validation, reasoning and retrieval. High-level architecture, module map (store, schema, ontology, declare, infer, quarantine, link, learn, explain, shacl, sparql, cli, and the rest), links to child pages.",
       "page_notes": [
         {
           "content": ""
@@ -16,7 +16,7 @@
     },
     {
       "title": "Getting Started & Installation",
-      "purpose": "Install via pyproject/requirements, Python version, optional networkx extra, Ollama setup, a minimal end-to-end example.",
+      "purpose": "Install via pyproject/requirements, Python version, optional networkx and rdf (rdflib) extras, Ollama setup (0.5+ for constrained output), a minimal end-to-end example, the juuri command line (also python -m juuri), and running the pytest suite.",
       "parent": "Overview",
       "page_notes": [
         {
@@ -26,7 +26,7 @@
     },
     {
       "title": "Public API Surface",
-      "purpose": "Exports in juuri/__init__.py: classes, errors, version, and which module each comes from.",
+      "purpose": "Exports in juuri/__init__.py (__version__ 0.5.x): TripleStore, Schema, Module, CORE, Ontology/Class/Relation/SchemaBuilder, typed SchemaViolation errors, import_turtle, import_shacl, Linker, Explanation, Membership, Quarantined, Suggestion and the rest, and which module each comes from.",
       "parent": "Overview",
       "page_notes": [
         {
@@ -36,7 +36,7 @@
     },
     {
       "title": "Core Data Model & Storage",
-      "purpose": "Overview of TripleStore, interning, indexes, schema and provenance; links to children.",
+      "purpose": "Overview of TripleStore, interning, indexes, schema, provenance and inferred/quarantined state; links to children.",
       "page_notes": [
         {
           "content": ""
@@ -55,7 +55,7 @@
     },
     {
       "title": "Schema & Ontology",
-      "purpose": "Schema classes, relations with domain/range, subclasses, rules (transitive/symmetric/implies/inverse), constraints, check().",
+      "purpose": "Schema classes, relations with domain/range, subclasses, rules (transitive/symmetric/implies/inverse), constraints (functional, inverse_functional, exclusive, min:N, max:N), disjoint classes, version, modules, descendants/sub_relations, check()/diagnose()/violation(), to_dict/from_dict.",
       "parent": "Core Data Model & Storage",
       "page_notes": [
         {
@@ -65,7 +65,7 @@
     },
     {
       "title": "Provenance & Temporal Facts",
-      "purpose": "Provenance records, sources, chunk ids, confidence, valid_from/valid_to, as_of filtering, history, temporal parsing helpers.",
+      "purpose": "Provenance records (source, chunk id, confidence, timestamp, valid_from/valid_to, schema_version, repair, inferred), as_of filtering, history, end_fact(), stale_sources(), temporal parsing helpers.",
       "parent": "Core Data Model & Storage",
       "page_notes": [
         {
@@ -75,8 +75,87 @@
     },
     {
       "title": "Persistence (save/load)",
-      "purpose": "persist.py dump/write/read/restore, atomic writes, gzip, base64 embeddings, validation and PersistenceError.",
+      "purpose": "persist.py dump/write/read/restore, file format version 3 (schema_version, repair, quarantine, link reviews, inference mode; 0.4.0 files still load), atomic writes, gzip, base64 embeddings, inferred triples never saved, validation and PersistenceError.",
       "parent": "Core Data Model & Storage",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Ontology Layer",
+      "purpose": "Overview of the phase 2 ontology layer (see juuri-phase2-ontology.md): declaring, importing, layering, versioning and validating an ontology; links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Declaring an Ontology in Python",
+      "purpose": "declare.py: Ontology/Class/Relation class style and SchemaBuilder fluent style, both producing a Schema or a Module; duplicate and multi-rule errors.",
+      "parent": "Ontology Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Ontology Import (Turtle/OWL)",
+      "purpose": "ontology.py import_turtle: Turtle in, OntologyImport and OntologyError, strict vs strict=False with the skipped list, rdflib through the rdf extra.",
+      "parent": "Ontology Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Modules & Core Ontology",
+      "purpose": "Module layers, Schema(modules=...), with_module/without_module/flatten, TripleStore.load_module/unload_module and ModuleUnload, the CORE module (Entity, Agent, Event, Document) in core.py.",
+      "parent": "Ontology Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Versioning & Class Migrations",
+      "purpose": "Schema(version=...), schema_version on provenance, stale_sources, rename_class/merge_classes/split_class on Schema and TripleStore, TripleStore.migrate, all-or-nothing checks, refusal on module-built schemas.",
+      "parent": "Ontology Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Cardinality Validation",
+      "purpose": "validate.py: min:N/max:N, validate() as a separate pass, date-aware max, undated and truncated results, ValidationReport and Violation, enforce_cardinality.",
+      "parent": "Ontology Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Typed Schema Errors",
+      "purpose": "SchemaViolation and subclasses (UndeclaredRelationError, UndeclaredClassError, MissingTypeError, DomainError, RangeError, TypeConflictError, DisjointClassError) with kind, reason, hint, details; Schema.violation().",
+      "parent": "Ontology Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Temporal Class Membership",
+      "purpose": "membership.py: add_membership, memberships, remove_membership, classes_of, is_member, effect on instances(), query types and retrieve(classes=...).",
+      "parent": "Ontology Layer",
       "page_notes": [
         {
           "content": ""
@@ -94,7 +173,7 @@
     },
     {
       "title": "LLM & Embedder Backends",
-      "purpose": "OllamaLLM, OllamaEmbedder, the complete()/embed() duck-typed protocols, LLMError handling.",
+      "purpose": "OllamaLLM (complete and complete_json with Ollama structured outputs), OllamaEmbedder, the complete()/complete_json()/embed() duck-typed protocols, LLMError handling.",
       "parent": "Ingestion & LLM Integration",
       "page_notes": [
         {
@@ -104,7 +183,7 @@
     },
     {
       "title": "Triple Extraction Pipeline",
-      "purpose": "Chunking, extract.py parsing, confidence thresholds, schema filtering, source replacement semantics in store.ingest.",
+      "purpose": "Chunking, extract.py parsing, guided extraction (class hierarchy in the prompt, JSON Schema constrained output via complete_json, constrained=False fallback), RelationSlicer / relations_per_chunk, confidence thresholds, check=False for quarantine, source replacement semantics in store.ingest.",
       "parent": "Ingestion & LLM Integration",
       "page_notes": [
         {
@@ -114,7 +193,37 @@
     },
     {
       "title": "Prompt Templates",
-      "purpose": "The prompts/*.txt files (extract, query, claims, community), load_prompt, packaging as package-data, output contracts.",
+      "purpose": "The prompts/*.txt files (extract, learn, query, claims, community), load_prompt, packaging as package-data, how the class hierarchy and ontology-learning instructions are added, output contracts.",
+      "parent": "Ingestion & LLM Integration",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Quarantine & Repairs",
+      "purpose": "quarantine.py: KINDS, Quarantined, on_violation policies (quarantine, reject, swap, keep_type), quarantined/release/discard/retry_quarantine, Provenance.repair, quarantined triples hidden from queries.",
+      "parent": "Ingestion & LLM Integration",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Ontology Learning & CLI",
+      "purpose": "learn.py and cli.py: ingest(learn=True), suggest_ontology with min_support/min_sources, accept/accept_relation/accept_class/dismiss_suggestion, Schema.extend, and the juuri command line (suggest, accept-*, dismiss, quarantine, release, discard).",
+      "parent": "Ingestion & LLM Integration",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Entity Linking & Synonyms",
+      "purpose": "link.py: add_synonym, synonyms, link() scoring (name, synonym, embedding), Linker, LinkCandidate, ingest(link=True), link_reviews and review_link, skos:altLabel export.",
       "parent": "Ingestion & LLM Integration",
       "page_notes": [
         {
@@ -133,7 +242,7 @@
     },
     {
       "title": "Hybrid Retrieval & Context Building",
-      "purpose": "Vector seeds, cosine, k-hop expansion, Hit/Hits/Fact, token-budgeted to_context with citations and passages.",
+      "purpose": "Vector seeds, cosine, k-hop expansion, ontology-aware options (classes, subclasses widening, expand via implied relations, weights/class_weights priority for the token budget), Hit/Hits/Fact, [inferred] citations, token-budgeted to_context with passages.",
       "parent": "Retrieval, Query & Reasoning",
       "page_notes": [
         {
@@ -143,7 +252,7 @@
     },
     {
       "title": "Structured Query Engine & Text-to-Query",
-      "purpose": "Query spec ops (match/root_cause/blast_radius/paths), validation, entity linking, run_query, QueryResult, store.ask.",
+      "purpose": "Query spec ops (match/root_cause/blast_radius/paths/instances), match keys types and subclasses, validation, entity linking, run_query, QueryResult.to_context, store.ask with the class hierarchy in the prompt.",
       "parent": "Retrieval, Query & Reasoning",
       "page_notes": [
         {
@@ -172,6 +281,26 @@
       ]
     },
     {
+      "title": "Rule Inference",
+      "purpose": "infer.py: transitive/symmetric/inverse/implies rules, modes off/auto/manual, set_inference/infer/drop_inferred, incremental updates, date handling, is_inferred, Derivation, InferenceStats, inferred= arguments.",
+      "parent": "Retrieval, Query & Reasoning",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Explanations",
+      "purpose": "explain.py: TripleStore.explain, Explanation tree (stated, rule, relation, parents, depth, facts), as_of, derivations(), and how verify uses it.",
+      "parent": "Retrieval, Query & Reasoning",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
       "title": "Quality: Verification, Conflicts, Resolution, Evaluation",
       "purpose": "Overview of correctness-oriented subsystems; links to children.",
       "page_notes": [
@@ -182,7 +311,7 @@
     },
     {
       "title": "Answer Verification (Claims Grounding)",
-      "purpose": "verify(), claim extraction, Claim/Verification statuses, rule-based matching (exact/symmetric/inverse/implies), score.",
+      "purpose": "verify(), claim extraction, Claim/Verification statuses, rule-based matching (exact/symmetric/inverse/implies), Claim.explanation and to_context citing the inference chain, score.",
       "parent": "Quality: Verification, Conflicts, Resolution, Evaluation",
       "page_notes": [
         {
@@ -202,7 +331,7 @@
     },
     {
       "title": "Conflict Detection",
-      "purpose": "find_conflicts, functional/inverse_functional/exclusive constraints, period overlap, undated and cross-source conflicts, ConflictReport.",
+      "purpose": "find_conflicts, functional/inverse_functional/exclusive constraints, period overlap, undated and cross-source conflicts, succession hints (Conflict.succession, ends, suggested_end), ConflictReport.",
       "parent": "Quality: Verification, Conflicts, Resolution, Evaluation",
       "page_notes": [
         {
@@ -222,7 +351,7 @@
     },
     {
       "title": "Export & Interoperability",
-      "purpose": "Overview of exporting graph state to external formats; links to children.",
+      "purpose": "Overview of formats in and out of juuri: Turtle/OWL export and import, SHACL, a SPARQL subset, networkx; links to children.",
       "page_notes": [
         {
           "content": ""
@@ -231,7 +360,7 @@
     },
     {
       "title": "RDF/Turtle & OWL Export",
-      "purpose": "to_turtle: IRIs, namespaces, ontology/schema mapping, reified provenance, literal escaping.",
+      "purpose": "to_turtle: IRIs, namespaces, OWL 2 RL mapping (disjointWith, maxCardinality, juuri:cardinality), skos:altLabel synonyms, reified provenance, include_inferred, literal escaping.",
       "parent": "Export & Interoperability",
       "page_notes": [
         {
@@ -241,7 +370,27 @@
     },
     {
       "title": "NetworkX Export",
-      "purpose": "to_networkx MultiDiGraph node/edge attributes, optional dependency handling.",
+      "purpose": "to_networkx MultiDiGraph node/edge attributes, include_inferred, optional dependency handling.",
+      "parent": "Export & Interoperability",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "SHACL Import & Export",
+      "purpose": "shacl.py: Schema.to_shacl, import_shacl, ShaclImport, Schema.with_constraints, matching by rdfs:label or IRI tail, strict mode.",
+      "parent": "Export & Interoperability",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "SPARQL Subset",
+      "purpose": "sparql.py: TripleStore.sparql, supported SELECT forms (basic graph patterns, a / rdf:type, rdfs:label, DISTINCT, LIMIT), IRIs under class/, rel/ and entity/, SparqlError, QueryResult.",
       "parent": "Export & Interoperability",
       "page_notes": [
         {
@@ -260,7 +409,7 @@
     },
     {
       "title": "Kiro Steering Rules",
-      "purpose": "The .kiro/steering/*.md rule files (always, code-validator, vulture, prs, python-environment, converters, makers) and how they shape contributions; .kiro/specs and .ant notes.",
+      "purpose": "The .kiro/steering/*.md rule files (always, code-validator, vulture, vercel-check, req-validator, prs, python-environment, kimport, converters, makers, ui-guidelines, release-notes-maker) and how they shape contributions; .kiro/specs and .ant notes.",
       "parent": "Project Conventions & Tooling",
       "page_notes": [
         {
@@ -270,7 +419,17 @@
     },
     {
       "title": "Packaging & Release",
-      "purpose": "pyproject.toml metadata, setuptools config, package-data prompts, requirements.txt, MIT license, versioning.",
+      "purpose": "pyproject.toml metadata (version 0.5.x, extras networkx and rdf, console script juuri), setuptools config, package-data prompts, MANIFEST.in keeping tests out of the sdist, requirements.txt (build, twine, packaging, pytest), CHANGELOG.md, MIT license, versioning.",
+      "parent": "Project Conventions & Tooling",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Tests",
+      "purpose": "tests/: pytest suite (conftest.py fixtures with a fake LLM; test_schema, test_store, test_inference, test_ingest, test_interop, test_cli), how to run it, and that it is excluded from the PyPI package.",
       "parent": "Project Conventions & Tooling",
       "page_notes": [
         {
@@ -280,7 +439,7 @@
     },
     {
       "title": "Glossary",
-      "purpose": "Definitions of juuri-specific terms: triple, interner, provenance, chunk, hop, seed, as_of, undated fact, Chain, Community, signature, MergeCandidate, claim status, functional/inverse_functional/exclusive, implies/inverse rules, blast radius, root cause, global context, Turtle, MultiDiGraph, EvalCase, MRR, re-ingest, token budget — each with file/function pointers.",
+      "purpose": "Definitions of juuri-specific terms: triple, interner, provenance, chunk, hop, seed, as_of, undated fact, Chain, Community, signature, MergeCandidate, claim status, functional/inverse_functional/exclusive, implies/inverse rules, blast radius, root cause, global context, Turtle, MultiDiGraph, EvalCase, MRR, re-ingest, token budget, cardinality, disjoint class, module, CORE, quarantine, repair, ontology suggestion, synonym, link review, inferred triple, derivation, explanation, class membership, succession hint, schema version, stale source, OWL 2 RL, SHACL shape — each with file/function pointers.",
       "page_notes": [
         {
           "content": ""
