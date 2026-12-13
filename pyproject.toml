@@ -23,6 +23,7 @@ juuri = "juuri.cli:main"
 [project.optional-dependencies]
 networkx = ["networkx"]
 rdf = ["rdflib"]
+docs = ["sphinx", "myst-parser", "sphinx-rtd-theme"]
 
 [tool.setuptools]
 packages = ["juuri"]

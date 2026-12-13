@@ -4,3 +4,6 @@ networkx
 rdflib
 pytest
 packaging>=24.2
+sphinx
+myst-parser
+sphinx-rtd-theme
